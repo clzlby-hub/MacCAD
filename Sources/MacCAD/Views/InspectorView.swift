@@ -137,15 +137,15 @@ struct InspectorView: View {
                         HStack(spacing: 8) {
                             Image(systemName: isAll ? "eye.fill" : "eye")
                                 .font(.system(size: 11))
-                                .foregroundStyle(isAll ? .white : StudioPalette.textSecondary)
+                                .foregroundStyle(isAll ? StudioPalette.accent : StudioPalette.textSecondary)
                                 .frame(width: 14)
                             Text("全部图层")
                                 .font(.system(size: 12, weight: isAll ? .semibold : .regular))
-                                .foregroundStyle(isAll ? .white : StudioPalette.textPrimary)
+                                .foregroundStyle(StudioPalette.textPrimary)
                             Spacer()
                             Text("\(ins.layers.count) 层")
                                 .font(.system(size: 10.5).monospacedDigit())
-                                .foregroundStyle(isAll ? .white.opacity(0.8) : StudioPalette.textTertiary)
+                                .foregroundStyle(StudioPalette.textSecondary)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
@@ -292,7 +292,7 @@ struct InspectorView: View {
                                         .foregroundStyle(StudioPalette.textSecondary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 3))
+                                        .background(StudioPalette.subtleFill, in: RoundedRectangle(cornerRadius: 3))
                                     Spacer()
                                     Text(String(format: "X:%.0f  Y:%.0f", item.x, item.y))
                                         .font(.system(size: 10).monospacedDigit())
@@ -346,7 +346,7 @@ struct InspectorView: View {
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
-                                    .background(active ? StudioPalette.accent : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                                    .background(active ? StudioPalette.accent : StudioPalette.subtleFill, in: RoundedRectangle(cornerRadius: 5))
                                     .contentShape(Rectangle())
                                     .onTapGesture {
                                         vm.setLayout(layout.name)
@@ -371,7 +371,7 @@ struct InspectorView: View {
                                         }
                                         GeometryReader { geo in
                                             ZStack(alignment: .leading) {
-                                                Capsule().fill(Color.white.opacity(0.06))
+                                                Capsule().fill(StudioPalette.subtleFill)
                                                 Capsule()
                                                     .fill(StudioPalette.accent.opacity(0.75))
                                                     .frame(width: max(4, geo.size.width * CGFloat(et.count) / CGFloat(maxCount)))

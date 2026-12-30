@@ -98,6 +98,18 @@ struct MacCADApp: App {
             }
 
             CommandGroup(after: .toolbar) {
+                Button("抓手平移工具 (H)") {
+                    vm.canvasTool = .pan
+                }
+                .disabled(vm.isShowingWelcome)
+
+                Button("选择文本工具 (V)") {
+                    vm.canvasTool = .select
+                }
+                .disabled(vm.isShowingWelcome)
+
+                Divider()
+
                 Button("放大") {
                     vm.triggerZoom(.zoomIn)
                 }
@@ -110,13 +122,13 @@ struct MacCADApp: App {
                 .keyboardShortcut("-", modifiers: [.command])
                 .disabled(vm.pdfDocument == nil)
 
-                Button("适合窗口") {
+                Button("适应窗口") {
                     vm.triggerZoom(.fitToWindow)
                 }
                 .keyboardShortcut("0", modifiers: [.command])
                 .disabled(vm.pdfDocument == nil)
 
-                Button("实际大小") {
+                Button("实际大小 (100%)") {
                     vm.triggerZoom(.actualSize)
                 }
                 .keyboardShortcut("1", modifiers: [.command])

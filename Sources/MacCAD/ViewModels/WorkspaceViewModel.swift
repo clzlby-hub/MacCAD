@@ -7,8 +7,18 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class WorkspaceViewModel {
-    // App Mode: Welcome dialog vs Pro Dark Studio Workspace
+    // App Mode: Welcome dialog vs Pro Studio Workspace
     var isShowingWelcome: Bool = true
+
+    // Unified App Appearance (applies across Welcome, Studio, AND Settings)
+    var appAppearance: AppAppearance {
+        didSet { UserDefaults.standard.set(appAppearance.rawValue, forKey: "MacCAD.appAppearance") }
+    }
+
+    // Active Canvas Interaction Tool (Pan/Hand by default!)
+    var canvasTool: CanvasTool {
+        didSet { UserDefaults.standard.set(canvasTool.rawValue, forKey: "MacCAD.defaultCanvasTool") }
+    }
 
     // Saved locations for Welcome dialog (persisted)
     var pinnedFolders: [SavedLocation] = []
@@ -26,10 +36,16 @@ final class WorkspaceViewModel {
     var isInspectorVisible: Bool = true
     var inspectorTab: InspectorTab = .layers
 
-    // Render controls
-    var theme: CADTheme = .dark
-    var splitFrames: Bool = true
-    var showGrid: Bool = false
+    // Render controls (also saved as defaults)
+    var theme: CADTheme {
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "MacCAD.defaultCADTheme") }
+    }
+    var splitFrames: Bool {
+        didSet { UserDefaults.standard.set(splitFrames, forKey: "MacCAD.defaultSplitFrames") }
+    }
+    var showGrid: Bool {
+        didSet { UserDefaults.standard.set(showGrid, forKey: "MacCAD.defaultShowGrid") }
+    }
     var selectedLayout: String = "auto"
     var isolatedLayer: String? = nil
 
@@ -53,6 +69,7 @@ final class WorkspaceViewModel {
     var statusMessage: String = "就绪"
     var errorMessage: String?
     var engineVersion: String?
+    var resolvedEnginePath: String?
 
     // Preferences
     var customBinaryPath: String {
@@ -69,8 +86,14 @@ final class WorkspaceViewModel {
     private let recentKey = "MacCAD.recentItems.v1"
 
     init() {
-        self.customBinaryPath = UserDefaults.standard.string(forKey: "MacCAD.customBinaryPath") ?? ""
-        self.shxFontsDir = UserDefaults.standard.string(forKey: "MacCAD.shxFontsDir") ?? ""
+        let ud = UserDefaults.standard
+        self.appAppearance = AppAppearance(rawValue: ud.string(forKey: "MacCAD.appAppearance") ?? "") ?? .dark
+        self.canvasTool = CanvasTool(rawValue: ud.string(forKey: "MacCAD.defaultCanvasTool") ?? "") ?? .pan
+        self.theme = CADTheme(rawValue: ud.string(forKey: "MacCAD.defaultCADTheme") ?? "") ?? .dark
+        self.splitFrames = ud.object(forKey: "MacCAD.defaultSplitFrames") as? Bool ?? true
+        self.showGrid = ud.object(forKey: "MacCAD.defaultShowGrid") as? Bool ?? false
+        self.customBinaryPath = ud.string(forKey: "MacCAD.customBinaryPath") ?? ""
+        self.shxFontsDir = ud.string(forKey: "MacCAD.shxFontsDir") ?? ""
         loadSavedLocations()
         Task {
             await refreshEngineInfo()
@@ -122,6 +145,7 @@ final class WorkspaceViewModel {
     }
 
     func refreshEngineInfo() async {
+        resolvedEnginePath = CADEngine.shared.resolveBinaryPath(customPath: customBinaryPath)
         engineVersion = await CADEngine.shared.engineVersion(customPath: customBinaryPath)
     }
 
@@ -133,7 +157,7 @@ final class WorkspaceViewModel {
 
     func pinFolderPanel() {
         let panel = NSOpenPanel()
-        panel.title = "固定常用图纸文件夹"
+        panel.title = "固定常用图纸目录"
         panel.prompt = "固定"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -179,8 +203,8 @@ final class WorkspaceViewModel {
         let std = url.standardizedFileURL.path
         recentItems.removeAll { $0.path == std }
         recentItems.insert(SavedLocation(path: std, isDirectory: isDirectory, lastOpenedAt: Date()), at: 0)
-        if recentItems.count > 12 {
-            recentItems = Array(recentItems.prefix(12))
+        if recentItems.count > 16 {
+            recentItems = Array(recentItems.prefix(16))
         }
         persistSavedLocations()
     }

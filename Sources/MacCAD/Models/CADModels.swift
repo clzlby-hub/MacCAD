@@ -1,4 +1,50 @@
 import Foundation
+import SwiftUI
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case dark = "dark"
+    case light = "light"
+    case system = "system"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: return "深色专业"
+        case .light: return "浅色"
+        case .system: return "跟随系统"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
+        }
+    }
+}
+
+enum CanvasTool: String, CaseIterable, Identifiable {
+    case pan = "pan"
+    case select = "select"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pan: return "抓手平移"
+        case .select: return "选择文本"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .pan: return "hand.raised"
+        case .select: return "cursorarrow"
+        }
+    }
+}
 
 enum CADTheme: String, CaseIterable, Identifiable {
     case dark = "dark"
@@ -64,6 +110,7 @@ struct SavedLocation: Identifiable, Codable, Hashable {
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }
     var name: String { url.lastPathComponent }
+    var ext: String { isDirectory ? "目录" : url.pathExtension.uppercased() }
 
     var displayPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path

@@ -2,16 +2,39 @@ import AppKit
 import SwiftUI
 
 struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        DraggableHeaderNSView()
+    let allowDoubleClickZoom: Bool
+
+    init(allowDoubleClickZoom: Bool = true) {
+        self.allowDoubleClickZoom = allowDoubleClickZoom
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        let view = DraggableHeaderNSView()
+        view.allowDoubleClickZoom = allowDoubleClickZoom
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let v = nsView as? DraggableHeaderNSView {
+            v.allowDoubleClickZoom = allowDoubleClickZoom
+        }
+    }
 
     private final class DraggableHeaderNSView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
+        var allowDoubleClickZoom: Bool = true
+
+        override var mouseDownCanMoveWindow: Bool { false }
 
         override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 && allowDoubleClickZoom {
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+                if action == "Minimize" {
+                    window?.miniaturize(nil)
+                } else if action != "None" {
+                    window?.performZoom(nil)
+                }
+                return
+            }
             window?.performDrag(with: event)
         }
     }
@@ -19,6 +42,7 @@ struct WindowDragArea: NSViewRepresentable {
 
 struct WindowConfigurator: NSViewRepresentable {
     let isWelcome: Bool
+    let appearance: AppAppearance
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -28,7 +52,7 @@ struct WindowConfigurator: NSViewRepresentable {
         let view = NSView(frame: .zero)
         DispatchQueue.main.async {
             if let window = view.window {
-                context.coordinator.configure(window: window, isWelcome: isWelcome, animated: false)
+                context.coordinator.configure(window: window, isWelcome: isWelcome, appearance: appearance, animated: false)
             }
         }
         return view
@@ -37,7 +61,7 @@ struct WindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
             if let window = nsView.window {
-                context.coordinator.configure(window: window, isWelcome: isWelcome, animated: true)
+                context.coordinator.configure(window: window, isWelcome: isWelcome, appearance: appearance, animated: true)
             }
         }
     }
@@ -46,19 +70,23 @@ struct WindowConfigurator: NSViewRepresentable {
         private var lastModeWasWelcome: Bool?
         private var savedStudioFrame: NSRect?
 
-        func configure(window: NSWindow, isWelcome: Bool, animated: Bool) {
+        func configure(window: NSWindow, isWelcome: Bool, appearance: AppAppearance, animated: Bool) {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
-            window.isMovableByWindowBackground = isWelcome
+            window.isMovableByWindowBackground = false
             window.toolbar = nil
 
-            if isWelcome {
+            switch appearance {
+            case .dark:
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.backgroundColor = NSColor(red: 0.112, green: 0.118, blue: 0.133, alpha: 1.0)
+            case .light:
+                window.appearance = NSAppearance(named: .aqua)
+                window.backgroundColor = NSColor(red: 0.96, green: 0.965, blue: 0.975, alpha: 1.0)
+            case .system:
                 window.appearance = nil
                 window.backgroundColor = .windowBackgroundColor
-            } else {
-                window.appearance = NSAppearance(named: .darkAqua)
-                window.backgroundColor = NSColor(red: 0.10, green: 0.11, blue: 0.125, alpha: 1.0)
             }
 
             guard lastModeWasWelcome != isWelcome else { return }
@@ -71,8 +99,8 @@ struct WindowConfigurator: NSViewRepresentable {
             let visibleScreen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
             if isWelcome {
-                let targetSize = NSSize(width: 460, height: 540)
-                window.minSize = NSSize(width: 420, height: 460)
+                let targetSize = NSSize(width: 740, height: 480)
+                window.minSize = NSSize(width: 680, height: 440)
                 let origin = NSPoint(
                     x: visibleScreen.midX - targetSize.width / 2,
                     y: visibleScreen.midY - targetSize.height / 2 + 24

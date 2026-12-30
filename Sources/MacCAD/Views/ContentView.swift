@@ -11,6 +11,7 @@ struct ContentView: View {
                 StudioWorkspaceView(vm: vm)
             }
         }
-        .background(WindowConfigurator(isWelcome: vm.isShowingWelcome))
+        .preferredColorScheme(vm.appAppearance.colorScheme)
+        .background(WindowConfigurator(isWelcome: vm.isShowingWelcome, appearance: vm.appAppearance))
     }
 }

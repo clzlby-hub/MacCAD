@@ -8,12 +8,12 @@ struct StudioWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Row 1: Integrated dark document tab bar (Compositor style)
+            // Row 1: Integrated document tab bar (supports drag & double-click zoom!)
             topTabBar
 
             Rectangle().fill(StudioPalette.divider).frame(height: 1)
 
-            // Row 2: Slim CAD options control strip (Compositor style)
+            // Row 2: Slim CAD options control strip
             optionsStrip
 
             Rectangle().fill(StudioPalette.divider).frame(height: 1)
@@ -45,7 +45,6 @@ struct StudioWorkspaceView: View {
         }
         .background(StudioPalette.canvasVoid)
         .ignoresSafeArea(.all, edges: .top)
-        .preferredColorScheme(.dark)
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
         }
@@ -54,147 +53,151 @@ struct StudioWorkspaceView: View {
     // MARK: - Top Tab Bar
 
     private var topTabBar: some View {
-        HStack(spacing: 6) {
-            // Safe space for macOS native window traffic lights
-            Color.clear
-                .frame(width: 72, height: 1)
+        ZStack {
+            StudioPalette.topBar
+            WindowDragArea(allowDoubleClickZoom: true)
 
-            Button {
-                vm.showWelcomeDialog()
-            } label: {
-                Image(systemName: "house")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(StudioPalette.textSecondary)
-                    .frame(width: 26, height: 24)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            }
-            .buttonStyle(.plain)
-            .help("返回起始页 (⇧⌘N)")
+            HStack(spacing: 6) {
+                // Safe space for macOS native window traffic lights
+                Color.clear
+                    .frame(width: 72, height: 1)
+                    .allowsHitTesting(false)
 
-            Menu {
-                Button("打开图纸文件… (⌘O)") { vm.openFilesPanel() }
-                Button("打开图纸文件夹… (⇧⌘O)") { vm.openFolderPanel() }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(StudioPalette.textSecondary)
-                    .frame(width: 26, height: 24)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 26, height: 24)
-            .help("打开图纸或文件夹")
+                Button {
+                    vm.showWelcomeDialog()
+                } label: {
+                    Image(systemName: "house")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StudioPalette.textSecondary)
+                        .frame(width: 26, height: 24)
+                        .background(StudioPalette.subtleFill, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .help("返回起始页 (⇧⌘N)")
 
-            // Multi-document horizontal tab strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(vm.openTabs) { tab in
-                        let isActive = vm.activeTabID == tab.id
-                        let isHovered = hoveredTabID == tab.id
-                        HStack(spacing: 6) {
-                            Image(systemName: tab.ext == "DWG" ? "doc.richtext" : "doc.plaintext")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(isActive ? StudioPalette.accent : StudioPalette.textTertiary)
-                            Text(tab.name)
-                                .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
-                                .foregroundStyle(isActive ? StudioPalette.textPrimary : StudioPalette.textSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: 180)
+                Menu {
+                    Button("打开图纸文件… (⌘O)") { vm.openFilesPanel() }
+                    Button("打开图纸文件夹… (⇧⌘O)") { vm.openFolderPanel() }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StudioPalette.textSecondary)
+                        .frame(width: 26, height: 24)
+                        .background(StudioPalette.subtleFill, in: RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 26, height: 24)
+                .help("打开图纸或文件夹")
 
-                            Button {
-                                vm.closeTab(tab)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(StudioPalette.textSecondary)
-                                    .frame(width: 14, height: 14)
-                                    .background(isHovered ? Color.white.opacity(0.12) : Color.clear, in: Circle())
+                // Multi-document horizontal tab strip (only wraps tabs; empty space right of tabs stays draggable/double-clickable!)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(vm.openTabs) { tab in
+                            let isActive = vm.activeTabID == tab.id
+                            let isHovered = hoveredTabID == tab.id
+                            HStack(spacing: 6) {
+                                Image(systemName: tab.ext == "DWG" ? "doc.richtext" : "doc.plaintext")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(isActive ? StudioPalette.accent : StudioPalette.textTertiary)
+                                Text(tab.name)
+                                    .font(.system(size: 11.5, weight: isActive ? .medium : .regular))
+                                    .foregroundStyle(isActive ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 180)
+
+                                Button {
+                                    vm.closeTab(tab)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(StudioPalette.textSecondary)
+                                        .frame(width: 14, height: 14)
+                                        .background(isHovered ? StudioPalette.hoverSurface : Color.clear, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .opacity(isActive || isHovered ? 1 : 0)
                             }
-                            .buttonStyle(.plain)
-                            .opacity(isActive || isHovered ? 1 : 0)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(isActive ? StudioPalette.elevatedSurface : (isHovered ? StudioPalette.hoverSurface : Color.clear))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isActive ? Color.white.opacity(0.09) : Color.clear, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            vm.selectFile(tab)
-                        }
-                        .onHover { hovering in
-                            hoveredTabID = hovering ? tab.id : nil
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(isActive ? StudioPalette.elevatedSurface : (isHovered ? StudioPalette.hoverSurface : Color.clear))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(isActive ? StudioPalette.divider : Color.clear, lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                vm.selectFile(tab)
+                            }
+                            .onHover { hovering in
+                                hoveredTabID = hovering ? tab.id : nil
+                            }
                         }
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
 
-            // Right-aligned Zoom Cluster (Compositor style: Fit | 100% | - | +)
-            HStack(spacing: 4) {
-                topMiniButton("Fit") { vm.triggerZoom(.fitToWindow) }
+                // Explicit draggable/double-clickable spacer between tabs and zoom controls
+                WindowDragArea(allowDoubleClickZoom: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Right-aligned Zoom Cluster (Pure Chinese: 适配 | 100% | 缩小 | 放大)
+                HStack(spacing: 4) {
+                    topMiniButton("适配") { vm.triggerZoom(.fitToWindow) }
+                        .disabled(vm.pdfDocument == nil)
+                        .help("适应窗口大小 (⌘0)")
+
+                    topMiniButton("\(vm.zoomPercent)%") { vm.triggerZoom(.actualSize) }
+                        .disabled(vm.pdfDocument == nil)
+                        .help("恢复 100% 实际大小 (⌘1)")
+
+                    Button {
+                        vm.triggerZoom(.zoomOut)
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(StudioPalette.textSecondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
                     .disabled(vm.pdfDocument == nil)
-                    .help("适合窗口 (⌘0)")
+                    .help("缩小 (⌘-)")
 
-                topMiniButton("\(vm.zoomPercent)%") { vm.triggerZoom(.actualSize) }
+                    Button {
+                        vm.triggerZoom(.zoomIn)
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(StudioPalette.textSecondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
                     .disabled(vm.pdfDocument == nil)
-                    .help("实际大小 100% (⌘1)")
+                    .help("放大 (⌘+)")
 
-                Button {
-                    vm.triggerZoom(.zoomOut)
-                } label: {
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(StudioPalette.textSecondary)
-                        .frame(width: 24, height: 24)
+                    Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 14)
+                        .padding(.horizontal, 2)
+
+                    Button {
+                        vm.isInspectorVisible.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.trailing")
+                            .font(.system(size: 12))
+                            .foregroundStyle(vm.isInspectorVisible ? StudioPalette.textPrimary : StudioPalette.textSecondary)
+                            .frame(width: 26, height: 24)
+                            .background(vm.isInspectorVisible ? StudioPalette.elevatedSurface : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("显示/隐藏右侧检查器 (⌥⌘I)")
                 }
-                .buttonStyle(.plain)
-                .disabled(vm.pdfDocument == nil)
-                .help("缩小 (⌘-)")
-
-                Button {
-                    vm.triggerZoom(.zoomIn)
-                } label: {
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(StudioPalette.textSecondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.pdfDocument == nil)
-                .help("放大 (⌘+)")
-
-                Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 14)
-                    .padding(.horizontal, 2)
-
-                Button {
-                    vm.isInspectorVisible.toggle()
-                } label: {
-                    Image(systemName: "sidebar.trailing")
-                        .font(.system(size: 12))
-                        .foregroundStyle(vm.isInspectorVisible ? StudioPalette.textPrimary : StudioPalette.textSecondary)
-                        .frame(width: 26, height: 24)
-                        .background(vm.isInspectorVisible ? StudioPalette.elevatedSurface : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                }
-                .buttonStyle(.plain)
-                .help("显示/隐藏右侧检查器 (⌥⌘I)")
+                .padding(.trailing, 10)
             }
-            .padding(.trailing, 10)
         }
         .frame(height: 38)
-        .background(
-            ZStack {
-                StudioPalette.topBar
-                WindowDragArea()
-            }
-        )
     }
 
     private func topMiniButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -204,7 +207,7 @@ struct StudioWorkspaceView: View {
                 .foregroundStyle(StudioPalette.textSecondary)
                 .padding(.horizontal, 7)
                 .frame(height: 22)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+                .background(StudioPalette.subtleFill, in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
     }
@@ -213,16 +216,14 @@ struct StudioWorkspaceView: View {
 
     private var optionsStrip: some View {
         HStack(spacing: 12) {
-            // Format badge
+            // Active tool indicator + format badge
             HStack(spacing: 6) {
-                Text(vm.selectedFile?.ext ?? "CAD")
-                    .font(.system(size: 11, weight: .semibold).monospaced())
+                Image(systemName: vm.canvasTool.systemImage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(StudioPalette.accent)
+                Text(vm.canvasTool.title)
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudioPalette.textPrimary)
-                if let ins = vm.inspection {
-                    Text(ins.versionCode)
-                        .font(.system(size: 10.5).monospaced())
-                        .foregroundStyle(StudioPalette.textTertiary)
-                }
             }
             .padding(.leading, 12)
 
@@ -248,7 +249,7 @@ struct StudioWorkspaceView: View {
             .padding(2)
             .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 6))
 
-            // Compact checkboxes (Compositor style)
+            // Compact checkboxes
             studioCheckbox(title: "自动分框", isOn: Binding(
                 get: { vm.splitFrames },
                 set: { vm.setSplitFrames($0) }
@@ -263,9 +264,10 @@ struct StudioWorkspaceView: View {
 
             // Layout selector
             if let layouts = vm.inspection?.layouts, layouts.count > 1 {
+                let layoutLabel = vm.selectedLayout == "auto" ? "自动" : (vm.selectedLayout == "all" ? "全部布局" : vm.selectedLayout)
                 Menu {
-                    Button("自动 (auto)") { vm.setLayout("auto") }
-                    Button("全部布局 (all)") { vm.setLayout("all") }
+                    Button("自动") { vm.setLayout("auto") }
+                    Button("全部布局") { vm.setLayout("all") }
                     Divider()
                     ForEach(layouts) { layout in
                         Button("\(layout.name) (\(layout.entities))") {
@@ -274,7 +276,7 @@ struct StudioWorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text("布局: \(vm.selectedLayout)")
+                        Text("布局: \(layoutLabel)")
                             .font(.system(size: 11))
                             .foregroundStyle(StudioPalette.textSecondary)
                         Image(systemName: "chevron.down")
@@ -294,7 +296,7 @@ struct StudioWorkspaceView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "eye.fill")
                         .font(.system(size: 10))
-                    Text("图层: \(isolated)")
+                    Text("隔离图层: \(isolated)")
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                     Button {
@@ -364,19 +366,35 @@ struct StudioWorkspaceView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Left Vertical Tool Rail (Compositor Style)
+    // MARK: - Left Vertical Tool Rail (Hand/Pan & Select right at top!)
 
     private var leftToolRail: some View {
         VStack(spacing: 6) {
             railButton(
-                icon: "folder",
-                active: vm.isFilesDrawerVisible,
-                help: "显示/隐藏文件夹图纸列表"
+                icon: "hand.raised",
+                active: vm.canvasTool == .pan,
+                help: "抓手平移工具 (H) — 放大后按住左键拖动图纸"
             ) {
-                vm.isFilesDrawerVisible.toggle()
+                vm.canvasTool = .pan
+            }
+
+            railButton(
+                icon: "cursorarrow",
+                active: vm.canvasTool == .select,
+                help: "文本选择工具 (V) — 框选图纸内文字复制（按住空格可临时平移）"
+            ) {
+                vm.canvasTool = .select
             }
 
             railDivider
+
+            railButton(
+                icon: "folder",
+                active: vm.isFilesDrawerVisible,
+                help: "显示/隐藏文件夹图纸列表 (⌥⌘S)"
+            ) {
+                vm.isFilesDrawerVisible.toggle()
+            }
 
             railButton(
                 icon: "square.3.layers.3d",
@@ -414,7 +432,7 @@ struct StudioWorkspaceView: View {
             }
             .disabled(vm.pdfDocument == nil)
 
-            railButton(icon: "viewfinder", active: false, help: "适合窗口 (⌘0)") {
+            railButton(icon: "viewfinder", active: false, help: "适应窗口 (⌘0)") {
                 vm.triggerZoom(.fitToWindow)
             }
             .disabled(vm.pdfDocument == nil)
@@ -447,7 +465,7 @@ struct StudioWorkspaceView: View {
                     .frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
-            .help("引擎与字体设置 (⌘,)")
+            .help("偏好设置 (⌘,)")
         }
         .padding(.vertical, 8)
         .frame(width: 44)
@@ -483,6 +501,7 @@ struct StudioWorkspaceView: View {
                 PDFCanvasView(
                     document: doc,
                     theme: vm.theme,
+                    tool: $vm.canvasTool,
                     currentPageIndex: $vm.currentPageIndex,
                     zoomPercent: $vm.zoomPercent,
                     zoomCommand: vm.zoomCommand
@@ -511,12 +530,11 @@ struct StudioWorkspaceView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                // Minimal Compositor-style centered prompt card if all tabs closed while folder open
                 VStack(spacing: 14) {
-                    Text("打开 CAD 图纸")
+                    Text("选择或拖入 CAD 图纸")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(StudioPalette.textPrimary)
-                    Text("从左侧列表选择图纸，或直接拖入 .dwg / .dxf 文件")
+                    Text("从左侧目录列表选择图纸，或直接拖入 .dwg / .dxf 文件")
                         .font(.system(size: 12))
                         .foregroundStyle(StudioPalette.textSecondary)
                     HStack(spacing: 10) {
@@ -554,7 +572,7 @@ struct StudioWorkspaceView: View {
                 .padding(.vertical, 10)
                 .background(StudioPalette.panelBackground.opacity(0.94), in: Capsule())
                 .overlay(Capsule().stroke(StudioPalette.divider, lineWidth: 1))
-                .shadow(color: .black.opacity(0.4), radius: 12)
+                .shadow(color: .black.opacity(0.35), radius: 12)
             }
 
             if vm.pageCount > 1 && vm.pdfDocument != nil {
@@ -587,7 +605,7 @@ struct StudioWorkspaceView: View {
                     .padding(.vertical, 7)
                     .background(StudioPalette.panelBackground.opacity(0.92), in: Capsule())
                     .overlay(Capsule().stroke(StudioPalette.divider, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.35), radius: 8)
+                    .shadow(color: .black.opacity(0.3), radius: 8)
                     .padding(.bottom, 16)
                 }
             }
@@ -617,7 +635,7 @@ struct StudioWorkspaceView: View {
 
             Spacer()
 
-            Text("双指/滚轮缩放 · 拖动平移 · ⌘0 适合窗口 · ⌘F 搜索 · ⌘E 导出 PDF")
+            Text("H 抓手拖动 · V 选择文本 · 按住空格临时抓手 · 滚轮/双指缩放 · ⌘0 适应窗口")
                 .font(.system(size: 10.5))
                 .foregroundStyle(StudioPalette.textTertiary)
                 .lineLimit(1)
