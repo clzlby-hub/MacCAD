@@ -69,13 +69,13 @@ struct MacCADApp: App {
 
                 Divider()
 
-                Button(vm.hasVisibleMarkups ? "导出为矢量 PDF（含批注）…" : "导出为矢量 PDF…") {
+                Button("导出 PDF…") {
                     vm.exportCurrent(format: .pdf, includeMarkups: true)
                 }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(vm.selectedFile == nil)
 
-                Button(vm.hasVisibleMarkups ? "导出为高清 PNG（含批注）…" : "导出为高清 PNG…") {
+                Button("导出 PNG…") {
                     vm.exportCurrent(format: .png, includeMarkups: true)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -133,6 +133,11 @@ struct MacCADApp: App {
                     vm.canvasTool = .select
                 }
                 .disabled(vm.isShowingWelcome)
+
+                Button("框选放大工具 (Z)") {
+                    vm.canvasTool = .zoomBox
+                }
+                .disabled(vm.pdfDocument == nil)
 
                 Button("测量工具 (M)") {
                     vm.activateMeasureGroup()

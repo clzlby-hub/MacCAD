@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import SwiftUI
 
-// MARK: - Transparent Vector Overlay View (Measurements, Markups & Magnetic Snap)
+// MARK: - Transparent Vector Overlay View (Measurements, Markups, Zoom Box & Magnetic Snap)
 
 final class CADOverlayView: NSView {
     weak var pdfView: CADPDFView?
@@ -21,40 +21,80 @@ final class CADOverlayView: NSView {
         else { return }
 
         let pageIdx = doc.index(for: page)
-        guard pageIdx != NSNotFound,
-              let mapping = pdfView.pageMappings.first(where: { $0.pageIndex == pageIdx })
-        else { return }
+        if pageIdx != NSNotFound,
+           let mapping = pdfView.pageMappings.first(where: { $0.pageIndex == pageIdx }) {
 
-        let toView: (CADPoint) -> CGPoint = { cadPt in
-            let pdfPt = mapping.cadToPDF(cadPt)
-            return pdfView.convert(pdfPt, from: page)
-        }
+            let toView: (CADPoint) -> CGPoint = { cadPt in
+                let pdfPt = mapping.cadToPDF(cadPt)
+                return pdfView.convert(pdfPt, from: page)
+            }
 
-        // 1. Committed measurements & markups on current page
-        if pdfView.showMarkups {
-            let pageItems = pdfView.reviewItems.filter { $0.pageIndex == pageIdx && $0.isVisible }
-            if !pageItems.isEmpty {
-                ReviewDrawingRenderer.draw(
-                    items: pageItems,
-                    selectedItemID: pdfView.selectedReviewItemID,
-                    unit: pdfView.measurementUnit,
-                    calibrationFactor: pdfView.calibrationFactor,
-                    in: ctx,
-                    pointTransform: toView,
-                    isFlipped: false
-                )
+            // 1. Committed measurements & markups on current page
+            if pdfView.showMarkups {
+                let pageItems = pdfView.reviewItems.filter { $0.pageIndex == pageIdx && $0.isVisible }
+                if !pageItems.isEmpty {
+                    ReviewDrawingRenderer.draw(
+                        items: pageItems,
+                        selectedItemID: pdfView.selectedReviewItemID,
+                        unit: pdfView.measurementUnit,
+                        calibrationFactor: pdfView.calibrationFactor,
+                        in: ctx,
+                        pointTransform: toView,
+                        isFlipped: false
+                    )
+                }
+            }
+
+            // 2. Live rubber-band draft preview (measure / markup)
+            if pdfView.draftPageIndex == pageIdx {
+                drawDraft(in: ctx, pdfView: pdfView, toView: toView)
+            }
+
+            // 3. Magnetic Snap indicator (OSNAP glyph + badge)
+            if pdfView.hoverPageIndex == pageIdx, let snap = pdfView.activeSnap {
+                let pt = toView(snap.point)
+                drawSnapIndicator(snap: snap, at: pt, in: ctx)
             }
         }
 
-        // 2. Live rubber-band draft preview
-        if pdfView.draftPageIndex == pageIdx {
-            drawDraft(in: ctx, pdfView: pdfView, toView: toView)
+        // 4. Live Marquee Zoom Box (works even without pageMappings)
+        if pdfView.isDraggingZoomBox {
+            drawZoomBox(
+                from: pdfView.zoomDragStartViewPt,
+                to: pdfView.zoomDragCurrentViewPt,
+                in: ctx
+            )
         }
+    }
 
-        // 3. Magnetic Snap indicator (OSNAP glyph + badge)
-        if pdfView.hoverPageIndex == pageIdx, let snap = pdfView.activeSnap {
-            let pt = toView(snap.point)
-            drawSnapIndicator(snap: snap, at: pt, in: ctx)
+    private func drawZoomBox(from p0: NSPoint, to p1: NSPoint, in ctx: CGContext) {
+        let rect = CGRect(
+            x: min(p0.x, p1.x),
+            y: min(p0.y, p1.y),
+            width: abs(p1.x - p0.x),
+            height: abs(p1.y - p0.y)
+        )
+        guard rect.width > 2 || rect.height > 2 else { return }
+
+        let accent = NSColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1.0)
+        ctx.saveGState()
+        ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
+        ctx.fill(rect)
+
+        ctx.setStrokeColor(accent.cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.setLineDash(phase: 0, lengths: [6, 4])
+        ctx.stroke(rect)
+        ctx.restoreGState()
+
+        if rect.width >= 20 && rect.height >= 20 {
+            ReviewDrawingRenderer.drawPillLabel(
+                "松开鼠标放大选区",
+                at: CGPoint(x: rect.midX, y: rect.maxY + 14),
+                accent: accent,
+                in: ctx,
+                isFlipped: false
+            )
         }
     }
 
@@ -281,7 +321,6 @@ final class CADOverlayView: NSView {
         }
         ctx.restoreGState()
 
-        // Compact floating OSNAP tag
         ReviewDrawingRenderer.drawPillLabel(
             snap.kind.title,
             at: CGPoint(x: pt.x + 24, y: pt.y + 18),
@@ -295,13 +334,22 @@ final class CADOverlayView: NSView {
 // MARK: - Interactive CAD PDF View
 
 final class CADPDFView: PDFView {
+    private enum CursorCategory: Equatable {
+        case pan
+        case crosshair
+        case select
+    }
+
     var interactionTool: CanvasTool = .pan {
         didSet {
             if oldValue != interactionTool {
+                let oldCat = cursorCategory(for: oldValue)
+                let newCat = cursorCategory(for: interactionTool)
                 cancelDraft()
-                window?.invalidateCursorRects(for: self)
-                updateCursorNow()
-                overlayView.needsDisplay = true
+                if oldCat != newCat {
+                    window?.invalidateCursorRects(for: self)
+                    updateCursorNow()
+                }
             }
         }
     }
@@ -344,6 +392,9 @@ final class CADPDFView: PDFView {
     private(set) var hoverPageIndex: Int = -1
     private(set) var hoverCADPoint: CADPoint? = nil
     private(set) var activeSnap: CADSnapPoint? = nil
+    private(set) var isDraggingZoomBox: Bool = false
+    private(set) var zoomDragStartViewPt: NSPoint = .zero
+    private(set) var zoomDragCurrentViewPt: NSPoint = .zero
 
     private var isSpacePressed = false
     private var isPanning = false
@@ -351,9 +402,11 @@ final class CADPDFView: PDFView {
     private var dragStartWindowPoint: NSPoint = .zero
     private var dragStartClipOrigin: NSPoint = .zero
     private var lastFreehandViewPoint: NSPoint = .zero
+    private var lastPublishedHint: String? = nil
+    private var lastHintTimestamp: CFTimeInterval = 0
     private weak var activeScrollView: NSScrollView?
     private weak var observedClipView: NSClipView?
-    private var keyMonitor: Any?
+    private var eventMonitor: Any?
     private var hoverTrackingArea: NSTrackingArea?
 
     let overlayView = CADOverlayView()
@@ -363,7 +416,13 @@ final class CADPDFView: PDFView {
     }
 
     private var isInteractiveTool: Bool {
-        interactionTool.isMeasureTool || interactionTool.isMarkupTool
+        interactionTool.isMeasureTool || interactionTool.isMarkupTool || interactionTool == .zoomBox
+    }
+
+    private func cursorCategory(for tool: CanvasTool) -> CursorCategory {
+        if tool == .pan { return .pan }
+        if tool == .select { return .select }
+        return .crosshair
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -408,8 +467,10 @@ final class CADPDFView: PDFView {
         super.layout()
         ensureOverlayOnTop()
         attachScrollObserverIfNeeded()
-        overlayView.frame = bounds
-        overlayView.needsDisplay = true
+        if overlayView.frame != bounds {
+            overlayView.frame = bounds
+            overlayView.needsDisplay = true
+        }
     }
 
     func ensureOverlayOnTop() {
@@ -422,6 +483,10 @@ final class CADPDFView: PDFView {
 
     private func attachScrollObserverIfNeeded() {
         guard let sv = findScrollView() else { return }
+        // Disable PDFView's internal NSScrollView magnification so our cursor-anchored pinch handler has full control without conflicts
+        if sv.allowsMagnification {
+            sv.allowsMagnification = false
+        }
         let clip = sv.contentView
         guard observedClipView !== clip else { return }
         if let old = observedClipView {
@@ -461,14 +526,35 @@ final class CADPDFView: PDFView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         attachScrollObserverIfNeeded()
-        if window != nil && keyMonitor == nil {
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-                guard let self, self.window?.isKeyWindow == true else { return event }
-                // Never intercept when typing inside a TextField or Sheet
-                if let responder = self.window?.firstResponder, responder is NSTextView {
+        if window != nil && eventMonitor == nil {
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .magnify, .smartMagnify]) { [weak self] event in
+                guard let self, let win = self.window, event.window === win, win.attachedSheet == nil else {
                     return event
                 }
-                if self.window?.attachedSheet != nil {
+
+                // Trackpad two-finger pinch zoom & double-tap smart zoom across ALL tool modes (Pan/Select/Measure/Markup/ZoomBox)
+                if event.type == .magnify {
+                    let loc = self.convert(event.locationInWindow, from: nil)
+                    if self.bounds.contains(loc), self.document != nil {
+                        let factor = CGFloat(exp(Double(event.magnification)))
+                        self.zoom(by: max(0.5, min(2.0, factor)), aroundViewPoint: loc)
+                        return nil
+                    }
+                    return event
+                }
+
+                if event.type == .smartMagnify {
+                    let loc = self.convert(event.locationInWindow, from: nil)
+                    if self.bounds.contains(loc), self.document != nil {
+                        self.handleSmartMagnify(aroundViewPoint: loc)
+                        return nil
+                    }
+                    return event
+                }
+
+                guard win.isKeyWindow else { return event }
+                // Never intercept keyboard when typing inside a TextField / search field
+                if let responder = win.firstResponder, responder is NSTextView {
                     return event
                 }
 
@@ -493,9 +579,9 @@ final class CADPDFView: PDFView {
                             return nil
                         }
                     }
-                    // Esc cancels in-progress measurement or exits back to Pan
+                    // Esc cancels in-progress draft or exits back to Pan
                     if event.keyCode == 53 {
-                        if !self.draftPoints.isEmpty {
+                        if !self.draftPoints.isEmpty || self.isDraggingZoomBox {
                             self.cancelDraft()
                             return nil
                         } else if self.interactionTool != .pan {
@@ -512,6 +598,9 @@ final class CADPDFView: PDFView {
                         } else if chars == "v" {
                             self.onToolShortcut?(.select)
                             return nil
+                        } else if chars == "z" {
+                            self.onToolShortcut?(.zoomBox)
+                            return nil
                         } else if chars == "m" {
                             self.onMeasureShortcut?()
                             return nil
@@ -523,15 +612,15 @@ final class CADPDFView: PDFView {
                 }
                 return event
             }
-        } else if window == nil, let monitor = keyMonitor {
+        } else if window == nil, let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
+            eventMonitor = nil
         }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        if let monitor = keyMonitor {
+        if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
         }
     }
@@ -555,7 +644,102 @@ final class CADPDFView: PDFView {
         }
     }
 
-    // Intercept mouse hits in Pan / Measure / Markup modes so PDFDocumentView's text selection never steals events
+    // MARK: - Smooth Cursor-Anchored Zoom & Marquee Zoom
+
+    func zoom(by factor: CGFloat, aroundViewPoint anchor: NSPoint) {
+        let target = min(max(scaleFactor * factor, minScaleFactor), maxScaleFactor)
+        zoom(to: target, aroundViewPoint: anchor)
+    }
+
+    func zoom(to targetScale: CGFloat, aroundViewPoint anchor: NSPoint) {
+        let clamped = min(max(targetScale, minScaleFactor), maxScaleFactor)
+        guard abs(clamped - scaleFactor) > 1e-5 else { return }
+
+        guard let page = currentPage, let sv = findScrollView() else {
+            autoScales = false
+            scaleFactor = clamped
+            overlayView.needsDisplay = true
+            return
+        }
+
+        let pdfAnchor = convert(anchor, to: page)
+        autoScales = false
+        scaleFactor = clamped
+
+        // Keep the exact CAD point beneath the pointer stationary
+        let newAnchorInSelf = convert(pdfAnchor, from: page)
+        let dx = newAnchorInSelf.x - anchor.x
+        let dy = newAnchorInSelf.y - anchor.y
+        if abs(dx) > 0.01 || abs(dy) > 0.01 {
+            let clipView = sv.contentView
+            var proposed = clipView.bounds
+            proposed.origin.x += dx
+            proposed.origin.y += (clipView.isFlipped ? -dy : dy)
+            let constrained = clipView.constrainBoundsRect(proposed)
+            clipView.scroll(to: constrained.origin)
+            sv.reflectScrolledClipView(clipView)
+        }
+        overlayView.needsDisplay = true
+    }
+
+    private func handleSmartMagnify(aroundViewPoint anchor: NSPoint) {
+        let fit = max(minScaleFactor, scaleFactorForSizeToFit)
+        if scaleFactor <= fit * 1.15 {
+            zoom(to: min(maxScaleFactor, fit * 2.5), aroundViewPoint: anchor)
+        } else {
+            autoScales = true
+            scaleFactor = fit
+            overlayView.needsDisplay = true
+        }
+    }
+
+    private func zoomToViewRect(_ viewRect: CGRect) {
+        guard let page = currentPage,
+              let sv = findScrollView(),
+              viewRect.width > 4, viewRect.height > 4
+        else { return }
+
+        let p0 = convert(CGPoint(x: viewRect.minX, y: viewRect.minY), to: page)
+        let p1 = convert(CGPoint(x: viewRect.maxX, y: viewRect.maxY), to: page)
+        let pdfMinX = min(p0.x, p1.x), pdfMaxX = max(p0.x, p1.x)
+        let pdfMinY = min(p0.y, p1.y), pdfMaxY = max(p0.y, p1.y)
+        let pdfW = max(1e-3, pdfMaxX - pdfMinX)
+        let pdfH = max(1e-3, pdfMaxY - pdfMinY)
+        let pdfCenter = CGPoint(x: (pdfMinX + pdfMaxX) * 0.5, y: (pdfMinY + pdfMaxY) * 0.5)
+
+        let targetScaleW = (bounds.width * 0.92) / pdfW
+        let targetScaleH = (bounds.height * 0.92) / pdfH
+        let newScale = min(max(min(targetScaleW, targetScaleH), minScaleFactor), maxScaleFactor)
+
+        autoScales = false
+        scaleFactor = newScale
+        layoutDocumentView()
+
+        let centerInSelf = convert(pdfCenter, from: page)
+        let clipView = sv.contentView
+        let centerInClip = clipView.convert(centerInSelf, from: self)
+        var proposed = clipView.bounds
+        proposed.origin.x = centerInClip.x - proposed.width * 0.5
+        proposed.origin.y = centerInClip.y - proposed.height * 0.5
+        let constrained = clipView.constrainBoundsRect(proposed)
+        clipView.scroll(to: constrained.origin)
+        sv.reflectScrolledClipView(clipView)
+        overlayView.needsDisplay = true
+    }
+
+    // Also override NSResponder magnify directly as belt-and-suspenders fallback
+    override func magnify(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        let factor = CGFloat(exp(Double(event.magnification)))
+        zoom(by: max(0.5, min(2.0, factor)), aroundViewPoint: loc)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        handleSmartMagnify(aroundViewPoint: loc)
+    }
+
+    // Intercept mouse hits in Pan / ZoomBox / Measure / Markup modes so PDFDocumentView never steals events
     override func hitTest(_ point: NSPoint) -> NSView? {
         let localPoint = convert(point, from: superview)
         guard bounds.contains(localPoint) else { return nil }
@@ -612,6 +796,17 @@ final class CADPDFView: PDFView {
         return (pageIdx, matchedSnap?.point ?? rawCAD, matchedSnap, viewPt)
     }
 
+    private func emitHintThrottled(_ text: String?, force: Bool = false) {
+        if text == lastPublishedHint { return }
+        let now = CACurrentMediaTime()
+        if !force && text != nil && (now - lastHintTimestamp) < 0.032 {
+            return
+        }
+        lastPublishedHint = text
+        lastHintTimestamp = now
+        onHoverStatus?(text)
+    }
+
     private func publishHoverHint(cad: CADPoint, snap: CADSnapPoint?) {
         let coord = String(format: "X: %.2f  Y: %.2f", cad.x * calibrationFactor, cad.y * calibrationFactor)
         var parts: [String] = []
@@ -621,6 +816,8 @@ final class CADPDFView: PDFView {
         parts.append(coord)
 
         switch interactionTool {
+        case .zoomBox:
+            parts.append("按住左键框选区域放大 · 单击放大 · ⌥单击缩小")
         case .measureDistance:
             parts.append(draftPoints.isEmpty ? "点击确定起点" : "点击确定终点（Esc 取消）")
         case .calibrateScale:
@@ -646,13 +843,18 @@ final class CADPDFView: PDFView {
         default:
             break
         }
-        onHoverStatus?(parts.joined(separator: "  ·  "))
+        emitHintThrottled(parts.joined(separator: "  ·  "))
     }
 
     func cancelDraft() {
+        let hadDraft = !draftPoints.isEmpty || isDrawingMarkup || isDraggingZoomBox || activeSnap != nil
         draftPoints.removeAll()
         isDrawingMarkup = false
-        overlayView.needsDisplay = true
+        isDraggingZoomBox = false
+        activeSnap = nil
+        if hadDraft {
+            overlayView.needsDisplay = true
+        }
     }
 
     @discardableResult
@@ -727,11 +929,11 @@ final class CADPDFView: PDFView {
 
     override func mouseMoved(with event: NSEvent) {
         guard isInteractiveTool, !isEffectivePanMode else {
-            if activeSnap != nil || hoverCADPoint != nil {
+            if activeSnap != nil || hoverCADPoint != nil || lastPublishedHint != nil {
                 activeSnap = nil
                 hoverCADPoint = nil
                 hoverPageIndex = -1
-                onHoverStatus?(nil)
+                emitHintThrottled(nil, force: true)
                 overlayView.needsDisplay = true
             }
             super.mouseMoved(with: event)
@@ -744,7 +946,9 @@ final class CADPDFView: PDFView {
             hoverCADPoint = resolved.cad
             activeSnap = resolved.snap
             publishHoverHint(cad: resolved.cad, snap: resolved.snap)
-            overlayView.needsDisplay = true
+            if allowSnap || !draftPoints.isEmpty {
+                overlayView.needsDisplay = true
+            }
         }
     }
 
@@ -752,7 +956,7 @@ final class CADPDFView: PDFView {
         activeSnap = nil
         hoverCADPoint = nil
         hoverPageIndex = -1
-        onHoverStatus?(nil)
+        emitHintThrottled(nil, force: true)
         overlayView.needsDisplay = true
         super.mouseExited(with: event)
     }
@@ -765,6 +969,16 @@ final class CADPDFView: PDFView {
         }
         guard isInteractiveTool else {
             super.mouseDown(with: event)
+            return
+        }
+
+        // Marquee Zoom Box tool
+        if interactionTool == .zoomBox {
+            let viewPt = convert(event.locationInWindow, from: nil)
+            isDraggingZoomBox = true
+            zoomDragStartViewPt = viewPt
+            zoomDragCurrentViewPt = viewPt
+            overlayView.needsDisplay = true
             return
         }
 
@@ -834,7 +1048,6 @@ final class CADPDFView: PDFView {
                 draftPageIndex = resolved.pageIndex
             }
             if event.clickCount >= 2 {
-                // Avoid duplicating the final click vertex
                 if let last = draftPoints.last, last.distance(to: resolved.cad) > 1e-4 {
                     draftPoints.append(resolved.cad)
                 }
@@ -886,6 +1099,11 @@ final class CADPDFView: PDFView {
             continuePan(with: event)
             return
         }
+        if isDraggingZoomBox {
+            zoomDragCurrentViewPt = convert(event.locationInWindow, from: nil)
+            overlayView.needsDisplay = true
+            return
+        }
         guard isDrawingMarkup else {
             super.mouseDragged(with: event)
             return
@@ -919,6 +1137,25 @@ final class CADPDFView: PDFView {
     override func mouseUp(with event: NSEvent) {
         if isPanning {
             endPan()
+            return
+        }
+        if isDraggingZoomBox {
+            isDraggingZoomBox = false
+            let endPt = convert(event.locationInWindow, from: nil)
+            let rect = CGRect(
+                x: min(zoomDragStartViewPt.x, endPt.x),
+                y: min(zoomDragStartViewPt.y, endPt.y),
+                width: abs(endPt.x - zoomDragStartViewPt.x),
+                height: abs(endPt.y - zoomDragStartViewPt.y)
+            )
+            if rect.width >= 10 && rect.height >= 10 {
+                zoomToViewRect(rect)
+            } else {
+                // Single click in ZoomBox tool: zoom in 1.5x (or Option+click zoom out)
+                let factor: CGFloat = event.modifierFlags.contains(.option) ? (1.0 / 1.5) : 1.5
+                zoom(by: factor, aroundViewPoint: endPt)
+            }
+            overlayView.needsDisplay = true
             return
         }
         guard isDrawingMarkup else {
@@ -991,7 +1228,7 @@ final class CADPDFView: PDFView {
         if finishMultiPointDraft() {
             return
         }
-        if !draftPoints.isEmpty {
+        if !draftPoints.isEmpty || isDraggingZoomBox {
             cancelDraft()
             return
         }
@@ -1024,11 +1261,20 @@ final class CADPDFView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) || (!event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaY) > 0) {
+        let anchor = convert(event.locationInWindow, from: nil)
+        if event.modifierFlags.contains(.command) {
+            if event.hasPreciseScrollingDeltas {
+                let factor = CGFloat(exp(Double(event.scrollingDeltaY) * 0.01))
+                zoom(by: max(0.7, min(1.4, factor)), aroundViewPoint: anchor)
+            } else if abs(event.scrollingDeltaY) > 0 {
+                let factor: CGFloat = event.scrollingDeltaY > 0 ? 1.12 : (1.0 / 1.12)
+                zoom(by: factor, aroundViewPoint: anchor)
+            }
+            return
+        }
+        if !event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaY) > 0 {
             let factor: CGFloat = event.scrollingDeltaY > 0 ? 1.12 : (1.0 / 1.12)
-            autoScales = false
-            scaleFactor = min(max(scaleFactor * factor, minScaleFactor), maxScaleFactor)
-            overlayView.needsDisplay = true
+            zoom(by: factor, aroundViewPoint: anchor)
             return
         }
         if let sv = findScrollView() {
@@ -1047,7 +1293,7 @@ struct PDFCanvasView: NSViewRepresentable {
     let theme: CADTheme
     @Binding var tool: CanvasTool
     @Binding var currentPageIndex: Int
-    @Binding var zoomPercent: Int
+    let hud: CanvasHUDState
     let zoomCommand: ZoomCommand?
 
     // Measure & Review data
@@ -1055,6 +1301,7 @@ struct PDFCanvasView: NSViewRepresentable {
     let snapIndex: CADSnapIndex
     let snapEnabled: Bool
     let reviewItems: [ReviewItem]
+    let reviewRevision: Int
     let showMarkups: Bool
     let selectedReviewItemID: UUID?
     let measurementUnit: MeasurementUnit
@@ -1068,7 +1315,6 @@ struct PDFCanvasView: NSViewRepresentable {
     let onCommitReviewItem: (ReviewItem) -> Void
     let onRequestTextMarkup: (Int, CADPoint) -> Void
     let onRequestCalibration: (Int, CADPoint, CADPoint, Double) -> Void
-    let onHoverStatus: (String?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1108,8 +1354,8 @@ struct PDFCanvasView: NSViewRepresentable {
             }
         }
         pdfView.onHoverStatus = { hint in
-            DispatchQueue.main.async {
-                context.coordinator.parent.onHoverStatus(hint)
+            Task { @MainActor in
+                context.coordinator.parent.hud.cursorHintText = hint
             }
         }
 
@@ -1122,6 +1368,7 @@ struct PDFCanvasView: NSViewRepresentable {
         pdfView.minScaleFactor = 0.05
         pdfView.maxScaleFactor = 32.0
         pdfView.backgroundColor = canvasBackground(for: theme)
+        context.coordinator.lastAppliedTheme = theme
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -1140,10 +1387,17 @@ struct PDFCanvasView: NSViewRepresentable {
 
     func updateNSView(_ pdfView: CADPDFView, context: Context) {
         context.coordinator.parent = self
-        pdfView.interactionTool = tool
-        pdfView.backgroundColor = canvasBackground(for: theme)
 
-        // Sync measure & review props
+        if pdfView.interactionTool != tool {
+            pdfView.interactionTool = tool
+        }
+
+        // CRITICAL: Only touch PDFView.backgroundColor when theme actually changed; setting it unconditionally triggers full PDF tile re-render!
+        if context.coordinator.lastAppliedTheme != theme {
+            context.coordinator.lastAppliedTheme = theme
+            pdfView.backgroundColor = canvasBackground(for: theme)
+        }
+
         if pdfView.pageMappings != pageMappings {
             pdfView.pageMappings = pageMappings
         }
@@ -1151,7 +1405,10 @@ struct PDFCanvasView: NSViewRepresentable {
             pdfView.snapIndex = snapIndex
         }
         pdfView.snapEnabled = snapEnabled
-        if pdfView.reviewItems != reviewItems {
+
+        // O(1) revision check instead of deep array equality
+        if context.coordinator.lastReviewRevision != reviewRevision {
+            context.coordinator.lastReviewRevision = reviewRevision
             pdfView.reviewItems = reviewItems
         }
         if pdfView.showMarkups != showMarkups {
@@ -1200,19 +1457,17 @@ struct PDFCanvasView: NSViewRepresentable {
 
         if let cmd = zoomCommand, cmd.id != context.coordinator.lastHandledZoomID {
             context.coordinator.lastHandledZoomID = cmd.id
+            let center = NSPoint(x: pdfView.bounds.midX, y: pdfView.bounds.midY)
             switch cmd.action {
             case .zoomIn:
-                pdfView.autoScales = false
-                pdfView.scaleFactor = min(pdfView.scaleFactor * 1.25, pdfView.maxScaleFactor)
+                pdfView.zoom(by: 1.25, aroundViewPoint: center)
             case .zoomOut:
-                pdfView.autoScales = false
-                pdfView.scaleFactor = max(pdfView.scaleFactor / 1.25, pdfView.minScaleFactor)
+                pdfView.zoom(by: 1.0 / 1.25, aroundViewPoint: center)
             case .fitToWindow:
                 pdfView.autoScales = true
                 pdfView.scaleFactor = pdfView.scaleFactorForSizeToFit
             case .actualSize:
-                pdfView.autoScales = false
-                pdfView.scaleFactor = 1.0
+                pdfView.zoom(to: 1.0, aroundViewPoint: center)
             }
             context.coordinator.publishScale(pdfView)
             pdfView.overlayView.needsDisplay = true
@@ -1231,6 +1486,8 @@ struct PDFCanvasView: NSViewRepresentable {
     final class Coordinator: NSObject {
         var parent: PDFCanvasView
         var lastHandledZoomID: UUID?
+        var lastAppliedTheme: CADTheme?
+        var lastReviewRevision: Int = -1
 
         init(_ parent: PDFCanvasView) {
             self.parent = parent
@@ -1242,9 +1499,9 @@ struct PDFCanvasView: NSViewRepresentable {
 
         func publishScale(_ pdfView: PDFView) {
             let pct = max(1, Int(round(pdfView.scaleFactor * 100)))
-            if pct != parent.zoomPercent {
-                DispatchQueue.main.async {
-                    self.parent.zoomPercent = pct
+            Task { @MainActor in
+                if self.parent.hud.zoomPercent != pct {
+                    self.parent.hud.zoomPercent = pct
                 }
             }
         }

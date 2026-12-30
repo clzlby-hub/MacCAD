@@ -28,6 +28,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 enum CanvasTool: String, CaseIterable, Identifiable {
     case pan = "pan"
     case select = "select"
+    case zoomBox = "zoomBox"
     // Measurement tools
     case measureDistance = "measureDistance"
     case measurePolyline = "measurePolyline"
@@ -48,6 +49,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .pan: return "抓手平移"
         case .select: return "选择文本"
+        case .zoomBox: return "框选放大"
         case .measureDistance: return "两点测距"
         case .measurePolyline: return "连续测距"
         case .measureAngle: return "角度测量"
@@ -66,6 +68,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .pan: return "抓手"
         case .select: return "选择"
+        case .zoomBox: return "框选"
         case .measureDistance: return "距离"
         case .measurePolyline: return "连续"
         case .measureAngle: return "角度"
@@ -84,6 +87,7 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .pan: return "hand.raised"
         case .select: return "cursorarrow"
+        case .zoomBox: return "viewfinder"
         case .measureDistance: return "ruler"
         case .measurePolyline: return "point.topleft.down.to.point.bottomright.curvepath"
         case .measureAngle: return "angle"
@@ -96,6 +100,10 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         case .markupFreehand: return "scribble.variable"
         case .markupText: return "textformat"
         }
+    }
+
+    var isZoomTool: Bool {
+        self == .zoomBox
     }
 
     var isMeasureTool: Bool {
@@ -158,9 +166,9 @@ enum CADExportFormat: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .pdf: return "矢量 PDF (.pdf)"
-        case .png: return "高清图片 (.png)"
-        case .svg: return "矢量图 (.svg)"
+        case .pdf: return "PDF"
+        case .png: return "PNG"
+        case .svg: return "SVG"
         }
     }
 }

@@ -374,35 +374,37 @@ struct SettingsView: View {
     private var shortcutsPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             settingsCard("画布操作、测量与审阅快捷键") {
-                shortcutRow("抓手平移工具（默认）", "H / 左键拖动 / 中键拖动")
+                shortcutRow("抓手平移", "H / 左键拖动 / 中键拖动")
                 cardDivider
-                shortcutRow("临时切换抓手平移（测量中可用）", "按住 空格键 + 拖动")
+                shortcutRow("临时抓手平移", "按住 空格键 + 拖动")
                 cardDivider
-                shortcutRow("选择文本工具", "V")
+                shortcutRow("选择文本", "V")
                 cardDivider
-                shortcutRow("测量工具（测距/连续/角度/面积/坐标）", "M")
+                shortcutRow("框选放大", "Z")
                 cardDivider
-                shortcutRow("审阅批注（箭头/矩形/云线/手绘/文字）", "R")
+                shortcutRow("测量工具", "M")
                 cardDivider
-                shortcutRow("临时暂停磁吸捕捉", "按住 ⌥ (Option)")
+                shortcutRow("审阅批注", "R")
                 cardDivider
-                shortcutRow("结束连续测量 / 取消当前绘制", "双击 / 右键 / 回车  ·  Esc")
+                shortcutRow("临时暂停磁吸捕捉", "按住 ⌥")
                 cardDivider
-                shortcutRow("撤销 / 重做测量与批注", "⌘Z  /  ⇧⌘Z")
+                shortcutRow("结束连续测量 / 取消绘制", "双击 / 右键 / 回车 · Esc")
                 cardDivider
-                shortcutRow("放大 / 缩小", "⌘+  /  ⌘-  或 滚轮 / 双指捏合")
+                shortcutRow("撤销 / 重做", "⌘Z / ⇧⌘Z")
                 cardDivider
-                shortcutRow("适应窗口 / 实际大小 100%", "⌘0  /  ⌘1")
+                shortcutRow("缩放画布", "双指张合 / 双指双击 / ⌘滚轮 / ⌘±")
+                cardDivider
+                shortcutRow("适应窗口 / 100%", "⌘0 / ⌘1")
                 cardDivider
                 shortcutRow("双击窗口顶栏", "最大化或恢复窗口")
                 cardDivider
                 shortcutRow("搜索图纸文字", "⌘F")
                 cardDivider
-                shortcutRow("打开图纸 / 文件夹", "⌘O  /  ⇧⌘O")
+                shortcutRow("打开图纸 / 文件夹", "⌘O / ⇧⌘O")
                 cardDivider
-                shortcutRow("导出 PDF / PNG（支持含批注）", "⌘E  /  ⇧⌘E")
+                shortcutRow("导出 PDF / PNG", "⌘E / ⇧⌘E")
                 cardDivider
-                shortcutRow("返回起始页 / 偏好设置", "⇧⌘N  /  ⌘,")
+                shortcutRow("返回起始页 / 偏好设置", "⇧⌘N / ⌘,")
             }
 
             settingsCard("关于 MacCAD") {

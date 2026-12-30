@@ -26,6 +26,13 @@ struct PendingNoteEdit: Identifiable {
 
 @MainActor
 @Observable
+final class CanvasHUDState {
+    var zoomPercent: Int = 100
+    var cursorHintText: String? = nil
+}
+
+@MainActor
+@Observable
 final class WorkspaceViewModel {
     // App Mode: Welcome dialog vs Pro Studio Workspace
     var isShowingWelcome: Bool = true
@@ -50,13 +57,16 @@ final class WorkspaceViewModel {
                 lastMeasureTool = canvasTool
             } else if canvasTool.isMarkupTool {
                 lastMarkupTool = canvasTool
-            } else {
-                cursorHintText = nil
+            } else if canvasTool != .zoomBox {
+                hud.cursorHintText = nil
             }
         }
     }
     var lastMeasureTool: CanvasTool = .measureDistance
     var lastMarkupTool: CanvasTool = .markupArrow
+
+    // High-frequency HUD state isolated so 120Hz mouse moves & pinch zoom never re-render the workspace
+    let hud = CanvasHUDState()
 
     // Saved locations for Welcome dialog (persisted)
     var pinnedFolders: [SavedLocation] = []
@@ -100,7 +110,6 @@ final class WorkspaceViewModel {
     var pageCount: Int = 0
     var pageMappings: [CADPageMapping] = []
     var zoomCommand: ZoomCommand?
-    var zoomPercent: Int = 100
 
     // Magnetic Snap state
     var snapIndex: CADSnapIndex = CADSnapIndex(points: [])
@@ -111,6 +120,7 @@ final class WorkspaceViewModel {
 
     // Review & Measurement state (persisted per drawing in Application Support)
     var reviewDoc: DrawingReviewDocument = DrawingReviewDocument(filePath: "")
+    var reviewRevision: Int = 0
     var showMarkups: Bool = true
     var selectedReviewItemID: UUID? = nil
     var activeMarkupColor: MarkupColorPreset = .red
@@ -118,7 +128,6 @@ final class WorkspaceViewModel {
     var auditFindings: [CADAuditFinding] = []
     var isAuditing: Bool = false
     var hasRunAudit: Bool = false
-    var cursorHintText: String? = nil
 
     // Interactive sheets
     var pendingTextMarkup: PendingTextMarkup? = nil
@@ -433,10 +442,11 @@ final class WorkspaceViewModel {
             currentPageIndex = 0
             pageMappings = []
             snapIndex = CADSnapIndex(points: [])
-            cursorHintText = nil
+            hud.cursorHintText = nil
 
             // Load persisted review document for this drawing
             reviewDoc = ReviewStore.shared.load(for: item.url)
+            reviewRevision &+= 1
             undoStack.removeAll()
             redoStack.removeAll()
             selectedReviewItemID = nil
@@ -465,13 +475,14 @@ final class WorkspaceViewModel {
             pageMappings = []
             snapIndex = CADSnapIndex(points: [])
             reviewDoc = DrawingReviewDocument(filePath: "")
+            reviewRevision &+= 1
             undoStack.removeAll()
             redoStack.removeAll()
             selectedReviewItemID = nil
             auditFindings = []
             hasRunAudit = false
             isAuditing = false
-            cursorHintText = nil
+            hud.cursorHintText = nil
             statusMessage = "就绪"
             if folderFiles.isEmpty {
                 isShowingWelcome = true
@@ -496,6 +507,7 @@ final class WorkspaceViewModel {
     }
 
     private func persistReviewDoc() {
+        reviewRevision &+= 1
         guard let file = selectedFile else { return }
         ReviewStore.shared.save(reviewDoc, for: file.url)
     }
@@ -865,7 +877,7 @@ final class WorkspaceViewModel {
         let useAnnotated = includeMarkups && hasVisibleMarkups && (format == .pdf || format == .png) && currentPDFURL != nil
 
         let panel = NSSavePanel()
-        panel.title = useAnnotated ? "导出（含测量与批注）\(format.title)" : "导出 \(format.title)"
+        panel.title = "导出 \(format.title)"
         let baseName = file.url.deletingPathExtension().lastPathComponent
         let suffix = useAnnotated ? "_审阅批注" : ""
         panel.nameFieldStringValue = "\(baseName)\(suffix).\(format.rawValue)"
