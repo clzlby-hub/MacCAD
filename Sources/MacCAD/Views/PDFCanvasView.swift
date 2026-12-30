@@ -2,40 +2,477 @@ import AppKit
 import PDFKit
 import SwiftUI
 
+// MARK: - Transparent Vector Overlay View (Measurements, Markups & Magnetic Snap)
+
+final class CADOverlayView: NSView {
+    weak var pdfView: CADPDFView?
+
+    override var isFlipped: Bool { false }
+    override var isOpaque: Bool { false }
+
+    // Pass all mouse events down to CADPDFView
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let pdfView,
+              let doc = pdfView.document,
+              let page = pdfView.currentPage,
+              let ctx = NSGraphicsContext.current?.cgContext
+        else { return }
+
+        let pageIdx = doc.index(for: page)
+        guard pageIdx != NSNotFound,
+              let mapping = pdfView.pageMappings.first(where: { $0.pageIndex == pageIdx })
+        else { return }
+
+        let toView: (CADPoint) -> CGPoint = { cadPt in
+            let pdfPt = mapping.cadToPDF(cadPt)
+            return pdfView.convert(pdfPt, from: page)
+        }
+
+        // 1. Committed measurements & markups on current page
+        if pdfView.showMarkups {
+            let pageItems = pdfView.reviewItems.filter { $0.pageIndex == pageIdx && $0.isVisible }
+            if !pageItems.isEmpty {
+                ReviewDrawingRenderer.draw(
+                    items: pageItems,
+                    selectedItemID: pdfView.selectedReviewItemID,
+                    unit: pdfView.measurementUnit,
+                    calibrationFactor: pdfView.calibrationFactor,
+                    in: ctx,
+                    pointTransform: toView,
+                    isFlipped: false
+                )
+            }
+        }
+
+        // 2. Live rubber-band draft preview
+        if pdfView.draftPageIndex == pageIdx {
+            drawDraft(in: ctx, pdfView: pdfView, toView: toView)
+        }
+
+        // 3. Magnetic Snap indicator (OSNAP glyph + badge)
+        if pdfView.hoverPageIndex == pageIdx, let snap = pdfView.activeSnap {
+            let pt = toView(snap.point)
+            drawSnapIndicator(snap: snap, at: pt, in: ctx)
+        }
+    }
+
+    private func drawDraft(in ctx: CGContext, pdfView: CADPDFView, toView: (CADPoint) -> CGPoint) {
+        let tool = pdfView.interactionTool
+        let draft = pdfView.draftPoints
+        let hover = pdfView.hoverCADPoint
+        let unit = pdfView.measurementUnit
+        let cal = pdfView.calibrationFactor
+
+        switch tool {
+        case .measureDistance:
+            guard let p0 = draft.first, let p1 = hover else { return }
+            let dist = p0.distance(to: p1)
+            let dx = abs(p1.x - p0.x)
+            let dy = abs(p1.y - p0.y)
+            let label = unit.formatLength(dist, calibrationFactor: cal)
+            let sub = "ΔX \(unit.formatLength(dx, calibrationFactor: cal))  ΔY \(unit.formatLength(dy, calibrationFactor: cal))"
+            ReviewDrawingRenderer.drawDistance(
+                from: toView(p0),
+                to: toView(p1),
+                label: label,
+                sublabel: sub,
+                color: NSColor.fromHex("#38BDF8"),
+                lineWidth: 2.0,
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .calibrateScale:
+            guard let p0 = draft.first, let p1 = hover else { return }
+            let rawDist = p0.distance(to: p1)
+            let label = String(format: "校准基准原始值: %.2f", rawDist)
+            ReviewDrawingRenderer.drawDistance(
+                from: toView(p0),
+                to: toView(p1),
+                label: label,
+                sublabel: nil,
+                color: NSColor.fromHex("#FF9F1C"),
+                lineWidth: 2.2,
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .measurePolyline:
+            guard !draft.isEmpty else { return }
+            var pts = draft
+            if let hover { pts.append(hover) }
+            guard pts.count >= 2 else {
+                drawVertexDot(at: toView(pts[0]), color: NSColor.fromHex("#38BDF8"), in: ctx)
+                return
+            }
+            var total = 0.0
+            for i in 0..<(pts.count - 1) {
+                total += pts[i].distance(to: pts[i + 1])
+            }
+            let label = "总长 \(unit.formatLength(total, calibrationFactor: cal))（双击/回车结束）"
+            ReviewDrawingRenderer.drawPolyline(
+                points: pts.map(toView),
+                label: label,
+                color: NSColor.fromHex("#38BDF8"),
+                lineWidth: 2.0,
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .measureAngle:
+            guard !draft.isEmpty else { return }
+            if draft.count == 1, let hover {
+                let v0 = toView(draft[0])
+                let v1 = toView(hover)
+                ctx.saveGState()
+                ctx.setStrokeColor(NSColor.fromHex("#FACC15").cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.setLineDash(phase: 0, lengths: [5, 4])
+                ctx.beginPath()
+                ctx.move(to: v0)
+                ctx.addLine(to: v1)
+                ctx.strokePath()
+                ctx.restoreGState()
+                drawVertexDot(at: v0, color: NSColor.fromHex("#FACC15"), in: ctx)
+            } else if draft.count >= 2, let hover {
+                let deg = CADGeometryMath.angleDegrees(a: draft[0], vertex: draft[1], b: hover)
+                ReviewDrawingRenderer.drawAngle(
+                    a: toView(draft[0]),
+                    vertex: toView(draft[1]),
+                    b: toView(hover),
+                    label: String(format: "%.1f°", deg),
+                    color: NSColor.fromHex("#FACC15"),
+                    lineWidth: 2.0,
+                    in: ctx,
+                    isFlipped: false
+                )
+            }
+
+        case .measureArea:
+            guard !draft.isEmpty else { return }
+            var pts = draft
+            if let hover { pts.append(hover) }
+            if pts.count >= 3 {
+                let area = CADGeometryMath.polygonArea(pts)
+                let perim = CADGeometryMath.polygonPerimeter(pts)
+                let label = "\(unit.formatArea(area, calibrationFactor: cal)) · 周长 \(unit.formatLength(perim, calibrationFactor: cal))"
+                ReviewDrawingRenderer.drawAreaPolygon(
+                    points: pts.map(toView),
+                    label: label,
+                    color: NSColor.fromHex("#22C55E"),
+                    lineWidth: 2.0,
+                    in: ctx,
+                    isFlipped: false
+                )
+            } else if pts.count == 2 {
+                ReviewDrawingRenderer.drawPolyline(
+                    points: pts.map(toView),
+                    label: "继续点击第 3 个顶点",
+                    color: NSColor.fromHex("#22C55E"),
+                    lineWidth: 2.0,
+                    in: ctx,
+                    isFlipped: false
+                )
+            } else {
+                drawVertexDot(at: toView(pts[0]), color: NSColor.fromHex("#22C55E"), in: ctx)
+            }
+
+        case .markupArrow:
+            guard draft.count >= 2 else { return }
+            ReviewDrawingRenderer.drawArrow(
+                from: toView(draft[0]),
+                to: toView(draft[1]),
+                note: "",
+                color: pdfView.activeMarkupColor.nsColor,
+                lineWidth: CGFloat(pdfView.activeLineWidth),
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .markupRect:
+            guard draft.count >= 2 else { return }
+            ReviewDrawingRenderer.drawRectMarkup(
+                from: toView(draft[0]),
+                to: toView(draft[1]),
+                note: "",
+                color: pdfView.activeMarkupColor.nsColor,
+                lineWidth: CGFloat(pdfView.activeLineWidth),
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .markupCloud:
+            guard draft.count >= 2 else { return }
+            ReviewDrawingRenderer.drawRevisionCloud(
+                from: toView(draft[0]),
+                to: toView(draft[1]),
+                note: "",
+                color: pdfView.activeMarkupColor.nsColor,
+                lineWidth: CGFloat(pdfView.activeLineWidth),
+                in: ctx,
+                isFlipped: false
+            )
+
+        case .markupFreehand:
+            guard draft.count >= 2 else { return }
+            let pts = draft.map(toView)
+            ctx.saveGState()
+            ctx.setStrokeColor(pdfView.activeMarkupColor.nsColor.cgColor)
+            ctx.setLineWidth(CGFloat(pdfView.activeLineWidth))
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.beginPath()
+            ctx.move(to: pts[0])
+            for p in pts.dropFirst() {
+                ctx.addLine(to: p)
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+
+        default:
+            break
+        }
+    }
+
+    private func drawVertexDot(at pt: CGPoint, color: NSColor, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setFillColor(color.cgColor)
+        ctx.fillEllipse(in: CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7))
+        ctx.restoreGState()
+    }
+
+    private func drawSnapIndicator(snap: CADSnapPoint, at pt: CGPoint, in ctx: CGContext) {
+        let color = snap.kind.nsColor
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: 5, color: color.withAlphaComponent(0.9).cgColor)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(2.0)
+
+        let r: CGFloat = 5.5
+        switch snap.kind {
+        case .endpoint:
+            ctx.stroke(CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+        case .midpoint:
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: pt.x, y: pt.y + r + 1))
+            ctx.addLine(to: CGPoint(x: pt.x - r - 1, y: pt.y - r))
+            ctx.addLine(to: CGPoint(x: pt.x + r + 1, y: pt.y - r))
+            ctx.closePath()
+            ctx.strokePath()
+        case .center:
+            ctx.strokeEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+            ctx.setLineWidth(1.3)
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: pt.x - r - 3, y: pt.y))
+            ctx.addLine(to: CGPoint(x: pt.x + r + 3, y: pt.y))
+            ctx.move(to: CGPoint(x: pt.x, y: pt.y - r - 3))
+            ctx.addLine(to: CGPoint(x: pt.x, y: pt.y + r + 3))
+            ctx.strokePath()
+        case .quadrant:
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: pt.x, y: pt.y + r + 1))
+            ctx.addLine(to: CGPoint(x: pt.x + r + 1, y: pt.y))
+            ctx.addLine(to: CGPoint(x: pt.x, y: pt.y - r - 1))
+            ctx.addLine(to: CGPoint(x: pt.x - r - 1, y: pt.y))
+            ctx.closePath()
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        // Compact floating OSNAP tag
+        ReviewDrawingRenderer.drawPillLabel(
+            snap.kind.title,
+            at: CGPoint(x: pt.x + 24, y: pt.y + 18),
+            accent: color,
+            in: ctx,
+            isFlipped: false
+        )
+    }
+}
+
+// MARK: - Interactive CAD PDF View
+
 final class CADPDFView: PDFView {
     var interactionTool: CanvasTool = .pan {
         didSet {
             if oldValue != interactionTool {
+                cancelDraft()
                 window?.invalidateCursorRects(for: self)
                 updateCursorNow()
+                overlayView.needsDisplay = true
             }
         }
     }
 
+    var pageMappings: [CADPageMapping] = [] {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var snapIndex: CADSnapIndex = CADSnapIndex(points: [])
+    var snapEnabled: Bool = true
+    var reviewItems: [ReviewItem] = [] {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var showMarkups: Bool = true {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var selectedReviewItemID: UUID? {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var measurementUnit: MeasurementUnit = .mm {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var calibrationFactor: Double = 1.0 {
+        didSet { overlayView.needsDisplay = true }
+    }
+    var activeMarkupColor: MarkupColorPreset = .red
+    var activeLineWidth: Double = 2.2
+
+    // Callbacks back to SwiftUI / ViewModel
     var onToolShortcut: ((CanvasTool) -> Void)?
+    var onMeasureShortcut: (() -> Void)?
+    var onMarkupShortcut: (() -> Void)?
+    var onCommitReviewItem: ((ReviewItem) -> Void)?
+    var onRequestTextMarkup: ((Int, CADPoint) -> Void)?
+    var onRequestCalibration: ((Int, CADPoint, CADPoint, Double) -> Void)?
+    var onHoverStatus: ((String?) -> Void)?
+
+    // Live interactive state read by CADOverlayView
+    private(set) var draftPageIndex: Int = 0
+    private(set) var draftPoints: [CADPoint] = []
+    private(set) var hoverPageIndex: Int = -1
+    private(set) var hoverCADPoint: CADPoint? = nil
+    private(set) var activeSnap: CADSnapPoint? = nil
+
     private var isSpacePressed = false
     private var isPanning = false
+    private var isDrawingMarkup = false
     private var dragStartWindowPoint: NSPoint = .zero
     private var dragStartClipOrigin: NSPoint = .zero
+    private var lastFreehandViewPoint: NSPoint = .zero
     private weak var activeScrollView: NSScrollView?
+    private weak var observedClipView: NSClipView?
     private var keyMonitor: Any?
+    private var hoverTrackingArea: NSTrackingArea?
+
+    let overlayView = CADOverlayView()
 
     private var isEffectivePanMode: Bool {
         interactionTool == .pan || isSpacePressed
     }
 
+    private var isInteractiveTool: Bool {
+        interactionTool.isMeasureTool || interactionTool.isMarkupTool
+    }
+
     override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupOverlay()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupOverlay()
+    }
+
+    private func setupOverlay() {
+        overlayView.pdfView = self
+        overlayView.frame = bounds
+        overlayView.autoresizingMask = [.width, .height]
+        addSubview(overlayView)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleViewportChanged),
+            name: .PDFViewScaleChanged,
+            object: self
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleViewportChanged),
+            name: .PDFViewPageChanged,
+            object: self
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleViewportChanged),
+            name: .PDFViewDocumentChanged,
+            object: self
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        ensureOverlayOnTop()
+        attachScrollObserverIfNeeded()
+        overlayView.frame = bounds
+        overlayView.needsDisplay = true
+    }
+
+    func ensureOverlayOnTop() {
+        if overlayView.superview !== self || subviews.last !== overlayView {
+            overlayView.removeFromSuperview()
+            overlayView.frame = bounds
+            addSubview(overlayView, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    private func attachScrollObserverIfNeeded() {
+        guard let sv = findScrollView() else { return }
+        let clip = sv.contentView
+        guard observedClipView !== clip else { return }
+        if let old = observedClipView {
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old)
+        }
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleViewportChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: clip
+        )
+        observedClipView = clip
+    }
+
+    @objc private func handleViewportChanged() {
+        ensureOverlayOnTop()
+        attachScrollObserverIfNeeded()
+        overlayView.needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        attachScrollObserverIfNeeded()
         if window != nil && keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 guard let self, self.window?.isKeyWindow == true else { return event }
-                // Do not steal spacebar when user is typing in a TextField / search field
+                // Never intercept when typing inside a TextField or Sheet
                 if let responder = self.window?.firstResponder, responder is NSTextView {
                     return event
                 }
-                if event.keyCode == 49 { // Spacebar
+                if self.window?.attachedSheet != nil {
+                    return event
+                }
+
+                if event.keyCode == 49 { // Spacebar temporary pan
                     if event.type == .keyDown && !event.isARepeat {
                         self.isSpacePressed = true
                         self.window?.invalidateCursorRects(for: self)
@@ -48,14 +485,40 @@ final class CADPDFView: PDFView {
                         return nil
                     }
                 }
-                if event.type == .keyDown, event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
-                    let chars = event.charactersIgnoringModifiers?.lowercased()
-                    if chars == "h" {
-                        self.onToolShortcut?(.pan)
-                        return nil
-                    } else if chars == "v" {
-                        self.onToolShortcut?(.select)
-                        return nil
+
+                if event.type == .keyDown {
+                    // Return / Enter finishes polyline or area measurement
+                    if event.keyCode == 36 || event.keyCode == 76 {
+                        if self.finishMultiPointDraft() {
+                            return nil
+                        }
+                    }
+                    // Esc cancels in-progress measurement or exits back to Pan
+                    if event.keyCode == 53 {
+                        if !self.draftPoints.isEmpty {
+                            self.cancelDraft()
+                            return nil
+                        } else if self.interactionTool != .pan {
+                            self.onToolShortcut?(.pan)
+                            return nil
+                        }
+                    }
+
+                    if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+                        let chars = event.charactersIgnoringModifiers?.lowercased()
+                        if chars == "h" {
+                            self.onToolShortcut?(.pan)
+                            return nil
+                        } else if chars == "v" {
+                            self.onToolShortcut?(.select)
+                            return nil
+                        } else if chars == "m" {
+                            self.onMeasureShortcut?()
+                            return nil
+                        } else if chars == "r" {
+                            self.onMarkupShortcut?()
+                            return nil
+                        }
                     }
                 }
                 return event
@@ -67,6 +530,7 @@ final class CADPDFView: PDFView {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -84,16 +548,18 @@ final class CADPDFView: PDFView {
             NSCursor.closedHand.set()
         } else if isEffectivePanMode {
             NSCursor.openHand.set()
+        } else if isInteractiveTool {
+            NSCursor.crosshair.set()
         } else {
             NSCursor.arrow.set()
         }
     }
 
-    // Intercept mouse hits in Pan mode so PDFDocumentView's text selection never steals dragging
+    // Intercept mouse hits in Pan / Measure / Markup modes so PDFDocumentView's text selection never steals events
     override func hitTest(_ point: NSPoint) -> NSView? {
         let localPoint = convert(point, from: superview)
         guard bounds.contains(localPoint) else { return nil }
-        if isEffectivePanMode {
+        if isEffectivePanMode || isInteractiveTool {
             return self
         }
         return super.hitTest(point)
@@ -104,16 +570,125 @@ final class CADPDFView: PDFView {
         if isEffectivePanMode {
             discardCursorRects()
             addCursorRect(bounds, cursor: isPanning ? .closedHand : .openHand)
+        } else if isInteractiveTool {
+            discardCursorRects()
+            addCursorRect(bounds, cursor: .crosshair)
         }
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if isEffectivePanMode {
+        if isEffectivePanMode || isInteractiveTool {
             updateCursorNow()
         } else {
             super.cursorUpdate(with: event)
         }
     }
+
+    // MARK: - Coordinate & Snap Resolution
+
+    private func resolveCADPoint(from event: NSEvent, allowSnap: Bool) -> (pageIndex: Int, cad: CADPoint, snap: CADSnapPoint?, viewPt: NSPoint)? {
+        guard let doc = document,
+              let page = currentPage
+        else { return nil }
+        let pageIdx = doc.index(for: page)
+        guard pageIdx != NSNotFound,
+              let mapping = pageMappings.first(where: { $0.pageIndex == pageIdx })
+        else { return nil }
+
+        let viewPt = convert(event.locationInWindow, from: nil)
+        let pdfPt = convert(viewPt, to: page)
+        let rawCAD = mapping.pdfToCAD(pdfPt)
+
+        var matchedSnap: CADSnapPoint? = nil
+        let shouldSnap = allowSnap && snapEnabled && !event.modifierFlags.contains(.option) && snapIndex.totalCount > 0
+        if shouldSnap {
+            let pA = convert(mapping.cadToPDF(CADPoint(x: mapping.cadMinX, y: mapping.cadMinY)), from: page)
+            let pB = convert(mapping.cadToPDF(CADPoint(x: mapping.cadMinX + 1.0, y: mapping.cadMinY)), from: page)
+            let pxPerCAD = max(1e-6, hypot(Double(pB.x - pA.x), Double(pB.y - pA.y)))
+            let maxRadiusCAD = 14.0 / pxPerCAD
+            matchedSnap = snapIndex.nearest(to: rawCAD, maxRadius: maxRadiusCAD)
+        }
+
+        return (pageIdx, matchedSnap?.point ?? rawCAD, matchedSnap, viewPt)
+    }
+
+    private func publishHoverHint(cad: CADPoint, snap: CADSnapPoint?) {
+        let coord = String(format: "X: %.2f  Y: %.2f", cad.x * calibrationFactor, cad.y * calibrationFactor)
+        var parts: [String] = []
+        if let snap {
+            parts.append("磁吸捕捉[\(snap.kind.title)]")
+        }
+        parts.append(coord)
+
+        switch interactionTool {
+        case .measureDistance:
+            parts.append(draftPoints.isEmpty ? "点击确定起点" : "点击确定终点（Esc 取消）")
+        case .calibrateScale:
+            parts.append(draftPoints.isEmpty ? "点击已知尺寸线段起点" : "点击终点以输入实际长度")
+        case .measurePolyline:
+            parts.append(draftPoints.isEmpty ? "依次点击折线各顶点" : "继续点击添点 · 双击/右键/回车完成")
+        case .measureAngle:
+            if draftPoints.isEmpty {
+                parts.append("步骤 1/3：点击第一条边上的点")
+            } else if draftPoints.count == 1 {
+                parts.append("步骤 2/3：点击角顶点")
+            } else {
+                parts.append("步骤 3/3：点击第二条边上的点")
+            }
+        case .measureArea:
+            parts.append(draftPoints.count < 3 ? "依次点击多边形顶点（至少 3 点）" : "继续添点 · 双击/右键/回车闭合计算面积")
+        case .measurePoint:
+            parts.append("点击拾取点坐标")
+        case .markupArrow, .markupRect, .markupCloud, .markupFreehand:
+            parts.append("按住左键拖动绘制\(interactionTool.title)")
+        case .markupText:
+            parts.append("点击图纸放置文字批注")
+        default:
+            break
+        }
+        onHoverStatus?(parts.joined(separator: "  ·  "))
+    }
+
+    func cancelDraft() {
+        draftPoints.removeAll()
+        isDrawingMarkup = false
+        overlayView.needsDisplay = true
+    }
+
+    @discardableResult
+    func finishMultiPointDraft() -> Bool {
+        if interactionTool == .measurePolyline, draftPoints.count >= 2 {
+            let item = ReviewItem(
+                pageIndex: draftPageIndex,
+                kind: .polyline,
+                points: draftPoints,
+                colorHex: "#38BDF8",
+                lineWidth: 2.0,
+                note: ""
+            )
+            draftPoints.removeAll()
+            overlayView.needsDisplay = true
+            onCommitReviewItem?(item)
+            return true
+        }
+        if interactionTool == .measureArea, draftPoints.count >= 3 {
+            let item = ReviewItem(
+                pageIndex: draftPageIndex,
+                kind: .area,
+                points: draftPoints,
+                colorHex: "#22C55E",
+                lineWidth: 2.0,
+                note: ""
+            )
+            draftPoints.removeAll()
+            overlayView.needsDisplay = true
+            onCommitReviewItem?(item)
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Pan Helpers
 
     private func beginPan(with event: NSEvent) {
         guard let sv = findScrollView() else { return }
@@ -137,6 +712,7 @@ final class CADPDFView: PDFView {
         let constrained = clipView.constrainBoundsRect(proposed)
         clipView.scroll(to: constrained.origin)
         sv.reflectScrolledClipView(clipView)
+        overlayView.needsDisplay = true
     }
 
     private func endPan() {
@@ -144,6 +720,41 @@ final class CADPDFView: PDFView {
         activeScrollView = nil
         window?.invalidateCursorRects(for: self)
         updateCursorNow()
+        overlayView.needsDisplay = true
+    }
+
+    // MARK: - Mouse Events
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isInteractiveTool, !isEffectivePanMode else {
+            if activeSnap != nil || hoverCADPoint != nil {
+                activeSnap = nil
+                hoverCADPoint = nil
+                hoverPageIndex = -1
+                onHoverStatus?(nil)
+                overlayView.needsDisplay = true
+            }
+            super.mouseMoved(with: event)
+            return
+        }
+
+        let allowSnap = interactionTool.isMeasureTool
+        if let resolved = resolveCADPoint(from: event, allowSnap: allowSnap) {
+            hoverPageIndex = resolved.pageIndex
+            hoverCADPoint = resolved.cad
+            activeSnap = resolved.snap
+            publishHoverHint(cad: resolved.cad, snap: resolved.snap)
+            overlayView.needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        activeSnap = nil
+        hoverCADPoint = nil
+        hoverPageIndex = -1
+        onHoverStatus?(nil)
+        overlayView.needsDisplay = true
+        super.mouseExited(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -152,7 +763,122 @@ final class CADPDFView: PDFView {
             beginPan(with: event)
             return
         }
-        super.mouseDown(with: event)
+        guard isInteractiveTool else {
+            super.mouseDown(with: event)
+            return
+        }
+
+        let allowSnap = interactionTool.isMeasureTool
+        guard let resolved = resolveCADPoint(from: event, allowSnap: allowSnap) else { return }
+        hoverPageIndex = resolved.pageIndex
+        hoverCADPoint = resolved.cad
+        activeSnap = resolved.snap
+
+        switch interactionTool {
+        case .measureDistance:
+            if draftPoints.isEmpty || draftPageIndex != resolved.pageIndex {
+                draftPageIndex = resolved.pageIndex
+                draftPoints = [resolved.cad]
+            } else {
+                let p0 = draftPoints[0]
+                let item = ReviewItem(
+                    pageIndex: resolved.pageIndex,
+                    kind: .distance,
+                    points: [p0, resolved.cad],
+                    colorHex: "#38BDF8",
+                    lineWidth: 2.0,
+                    note: ""
+                )
+                draftPoints.removeAll()
+                onCommitReviewItem?(item)
+            }
+            overlayView.needsDisplay = true
+
+        case .calibrateScale:
+            if draftPoints.isEmpty || draftPageIndex != resolved.pageIndex {
+                draftPageIndex = resolved.pageIndex
+                draftPoints = [resolved.cad]
+            } else {
+                let p0 = draftPoints[0]
+                let rawDist = p0.distance(to: resolved.cad)
+                draftPoints.removeAll()
+                if rawDist > 1e-6 {
+                    onRequestCalibration?(resolved.pageIndex, p0, resolved.cad, rawDist)
+                }
+            }
+            overlayView.needsDisplay = true
+
+        case .measureAngle:
+            if draftPoints.isEmpty || draftPageIndex != resolved.pageIndex {
+                draftPageIndex = resolved.pageIndex
+                draftPoints = [resolved.cad]
+            } else if draftPoints.count == 1 {
+                draftPoints.append(resolved.cad)
+            } else {
+                let item = ReviewItem(
+                    pageIndex: resolved.pageIndex,
+                    kind: .angle,
+                    points: [draftPoints[0], draftPoints[1], resolved.cad],
+                    colorHex: "#FACC15",
+                    lineWidth: 2.0,
+                    note: ""
+                )
+                draftPoints.removeAll()
+                onCommitReviewItem?(item)
+            }
+            overlayView.needsDisplay = true
+
+        case .measurePolyline, .measureArea:
+            if draftPageIndex != resolved.pageIndex {
+                draftPoints.removeAll()
+                draftPageIndex = resolved.pageIndex
+            }
+            if event.clickCount >= 2 {
+                // Avoid duplicating the final click vertex
+                if let last = draftPoints.last, last.distance(to: resolved.cad) > 1e-4 {
+                    draftPoints.append(resolved.cad)
+                }
+                _ = finishMultiPointDraft()
+            } else {
+                if let last = draftPoints.last, last.distance(to: resolved.cad) < 1e-6 {
+                    return
+                }
+                draftPoints.append(resolved.cad)
+            }
+            overlayView.needsDisplay = true
+
+        case .measurePoint:
+            let item = ReviewItem(
+                pageIndex: resolved.pageIndex,
+                kind: .coordinate,
+                points: [resolved.cad],
+                colorHex: "#A78BFA",
+                lineWidth: 2.0,
+                note: ""
+            )
+            onCommitReviewItem?(item)
+            overlayView.needsDisplay = true
+
+        case .markupArrow, .markupRect, .markupCloud:
+            isDrawingMarkup = true
+            draftPageIndex = resolved.pageIndex
+            draftPoints = [resolved.cad, resolved.cad]
+            lastFreehandViewPoint = resolved.viewPt
+            overlayView.needsDisplay = true
+
+        case .markupFreehand:
+            isDrawingMarkup = true
+            draftPageIndex = resolved.pageIndex
+            draftPoints = [resolved.cad]
+            lastFreehandViewPoint = resolved.viewPt
+            overlayView.needsDisplay = true
+
+        case .markupText:
+            onRequestTextMarkup?(resolved.pageIndex, resolved.cad)
+
+        default:
+            break
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -160,7 +886,34 @@ final class CADPDFView: PDFView {
             continuePan(with: event)
             return
         }
-        super.mouseDragged(with: event)
+        guard isDrawingMarkup else {
+            super.mouseDragged(with: event)
+            return
+        }
+
+        guard let resolved = resolveCADPoint(from: event, allowSnap: false) else { return }
+        hoverPageIndex = resolved.pageIndex
+        hoverCADPoint = resolved.cad
+
+        switch interactionTool {
+        case .markupArrow, .markupRect, .markupCloud:
+            if draftPoints.count >= 2 {
+                draftPoints[1] = resolved.cad
+            }
+            overlayView.needsDisplay = true
+
+        case .markupFreehand:
+            let dx = resolved.viewPt.x - lastFreehandViewPoint.x
+            let dy = resolved.viewPt.y - lastFreehandViewPoint.y
+            if hypot(dx, dy) >= 3.5 {
+                draftPoints.append(resolved.cad)
+                lastFreehandViewPoint = resolved.viewPt
+                overlayView.needsDisplay = true
+            }
+
+        default:
+            break
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -168,7 +921,81 @@ final class CADPDFView: PDFView {
             endPan()
             return
         }
-        super.mouseUp(with: event)
+        guard isDrawingMarkup else {
+            super.mouseUp(with: event)
+            return
+        }
+        isDrawingMarkup = false
+
+        let endViewPt = convert(event.locationInWindow, from: nil)
+        let screenDragDist = hypot(endViewPt.x - lastFreehandViewPoint.x, endViewPt.y - lastFreehandViewPoint.y)
+
+        switch interactionTool {
+        case .markupArrow:
+            if draftPoints.count >= 2 && screenDragDist >= 6.0 {
+                let item = ReviewItem(
+                    pageIndex: draftPageIndex,
+                    kind: .arrow,
+                    points: Array(draftPoints.prefix(2)),
+                    colorHex: activeMarkupColor.rawValue,
+                    lineWidth: activeLineWidth,
+                    note: ""
+                )
+                onCommitReviewItem?(item)
+            }
+        case .markupRect:
+            if draftPoints.count >= 2 && screenDragDist >= 6.0 {
+                let item = ReviewItem(
+                    pageIndex: draftPageIndex,
+                    kind: .rect,
+                    points: Array(draftPoints.prefix(2)),
+                    colorHex: activeMarkupColor.rawValue,
+                    lineWidth: activeLineWidth,
+                    note: ""
+                )
+                onCommitReviewItem?(item)
+            }
+        case .markupCloud:
+            if draftPoints.count >= 2 && screenDragDist >= 8.0 {
+                let item = ReviewItem(
+                    pageIndex: draftPageIndex,
+                    kind: .cloud,
+                    points: Array(draftPoints.prefix(2)),
+                    colorHex: activeMarkupColor.rawValue,
+                    lineWidth: activeLineWidth,
+                    note: ""
+                )
+                onCommitReviewItem?(item)
+            }
+        case .markupFreehand:
+            if draftPoints.count >= 2 {
+                let item = ReviewItem(
+                    pageIndex: draftPageIndex,
+                    kind: .freehand,
+                    points: draftPoints,
+                    colorHex: activeMarkupColor.rawValue,
+                    lineWidth: activeLineWidth,
+                    note: ""
+                )
+                onCommitReviewItem?(item)
+            }
+        default:
+            break
+        }
+
+        draftPoints.removeAll()
+        overlayView.needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if finishMultiPointDraft() {
+            return
+        }
+        if !draftPoints.isEmpty {
+            cancelDraft()
+            return
+        }
+        super.rightMouseDown(with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -197,20 +1024,23 @@ final class CADPDFView: PDFView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Mouse wheel (discrete) or Command+scroll zooms smoothly; trackpad two-finger scroll pans smoothly
         if event.modifierFlags.contains(.command) || (!event.hasPreciseScrollingDeltas && abs(event.scrollingDeltaY) > 0) {
             let factor: CGFloat = event.scrollingDeltaY > 0 ? 1.12 : (1.0 / 1.12)
             autoScales = false
             scaleFactor = min(max(scaleFactor * factor, minScaleFactor), maxScaleFactor)
+            overlayView.needsDisplay = true
             return
         }
         if let sv = findScrollView() {
             sv.scrollWheel(with: event)
+            overlayView.needsDisplay = true
         } else {
             super.scrollWheel(with: event)
         }
     }
 }
+
+// MARK: - SwiftUI Bridge
 
 struct PDFCanvasView: NSViewRepresentable {
     let document: PDFDocument?
@@ -219,6 +1049,26 @@ struct PDFCanvasView: NSViewRepresentable {
     @Binding var currentPageIndex: Int
     @Binding var zoomPercent: Int
     let zoomCommand: ZoomCommand?
+
+    // Measure & Review data
+    let pageMappings: [CADPageMapping]
+    let snapIndex: CADSnapIndex
+    let snapEnabled: Bool
+    let reviewItems: [ReviewItem]
+    let showMarkups: Bool
+    let selectedReviewItemID: UUID?
+    let measurementUnit: MeasurementUnit
+    let calibrationFactor: Double
+    let activeMarkupColor: MarkupColorPreset
+    let activeLineWidth: Double
+
+    // Callbacks
+    let onActivateMeasure: () -> Void
+    let onActivateMarkup: () -> Void
+    let onCommitReviewItem: (ReviewItem) -> Void
+    let onRequestTextMarkup: (Int, CADPoint) -> Void
+    let onRequestCalibration: (Int, CADPoint, CADPoint, Double) -> Void
+    let onHoverStatus: (String?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -232,6 +1082,37 @@ struct PDFCanvasView: NSViewRepresentable {
                 context.coordinator.parent.tool = newTool
             }
         }
+        pdfView.onMeasureShortcut = {
+            DispatchQueue.main.async {
+                context.coordinator.parent.onActivateMeasure()
+            }
+        }
+        pdfView.onMarkupShortcut = {
+            DispatchQueue.main.async {
+                context.coordinator.parent.onActivateMarkup()
+            }
+        }
+        pdfView.onCommitReviewItem = { item in
+            DispatchQueue.main.async {
+                context.coordinator.parent.onCommitReviewItem(item)
+            }
+        }
+        pdfView.onRequestTextMarkup = { pageIdx, pt in
+            DispatchQueue.main.async {
+                context.coordinator.parent.onRequestTextMarkup(pageIdx, pt)
+            }
+        }
+        pdfView.onRequestCalibration = { pageIdx, p0, p1, rawDist in
+            DispatchQueue.main.async {
+                context.coordinator.parent.onRequestCalibration(pageIdx, p0, p1, rawDist)
+            }
+        }
+        pdfView.onHoverStatus = { hint in
+            DispatchQueue.main.async {
+                context.coordinator.parent.onHoverStatus(hint)
+            }
+        }
+
         pdfView.autoScales = true
         pdfView.displayMode = .singlePage
         pdfView.displayDirection = .horizontal
@@ -262,18 +1143,47 @@ struct PDFCanvasView: NSViewRepresentable {
         pdfView.interactionTool = tool
         pdfView.backgroundColor = canvasBackground(for: theme)
 
+        // Sync measure & review props
+        if pdfView.pageMappings != pageMappings {
+            pdfView.pageMappings = pageMappings
+        }
+        if pdfView.snapIndex !== snapIndex {
+            pdfView.snapIndex = snapIndex
+        }
+        pdfView.snapEnabled = snapEnabled
+        if pdfView.reviewItems != reviewItems {
+            pdfView.reviewItems = reviewItems
+        }
+        if pdfView.showMarkups != showMarkups {
+            pdfView.showMarkups = showMarkups
+        }
+        if pdfView.selectedReviewItemID != selectedReviewItemID {
+            pdfView.selectedReviewItemID = selectedReviewItemID
+        }
+        if pdfView.measurementUnit != measurementUnit {
+            pdfView.measurementUnit = measurementUnit
+        }
+        if pdfView.calibrationFactor != calibrationFactor {
+            pdfView.calibrationFactor = calibrationFactor
+        }
+        pdfView.activeMarkupColor = activeMarkupColor
+        pdfView.activeLineWidth = activeLineWidth
+
         if pdfView.document !== document {
             pdfView.document = document
             pdfView.autoScales = true
+            pdfView.cancelDraft()
             if let doc = document, let page = doc.page(at: min(currentPageIndex, max(0, doc.pageCount - 1))) {
                 pdfView.go(to: page)
             }
+            pdfView.ensureOverlayOnTop()
             DispatchQueue.main.async {
                 let fit = pdfView.scaleFactorForSizeToFit
                 if fit > 0 {
                     pdfView.scaleFactor = fit
                     context.coordinator.publishScale(pdfView)
                 }
+                pdfView.overlayView.needsDisplay = true
             }
         } else if let doc = document,
                   currentPageIndex >= 0,
@@ -284,6 +1194,7 @@ struct PDFCanvasView: NSViewRepresentable {
             pdfView.autoScales = true
             DispatchQueue.main.async {
                 context.coordinator.publishScale(pdfView)
+                pdfView.overlayView.needsDisplay = true
             }
         }
 
@@ -304,6 +1215,7 @@ struct PDFCanvasView: NSViewRepresentable {
                 pdfView.scaleFactor = 1.0
             }
             context.coordinator.publishScale(pdfView)
+            pdfView.overlayView.needsDisplay = true
         }
     }
 

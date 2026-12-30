@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PDFKit
 
 enum CADEngineError: LocalizedError {
     case binaryNotFound
@@ -19,6 +20,13 @@ enum CADEngineError: LocalizedError {
             return "解析引擎输出失败：\(msg)"
         }
     }
+}
+
+private struct CachedRenderMeta: Codable {
+    let pageCount: Int
+    let frameModeUsed: Bool
+    let pageMappings: [CADPageMapping]
+    let degradedReasons: [String]
 }
 
 final class CADEngine: @unchecked Sendable {
@@ -164,6 +172,161 @@ final class CADEngine: @unchecked Sendable {
         )
     }
 
+    func extractSnapIndex(
+        fileURL: URL,
+        layout: String = "Model",
+        customBinaryPath: String = "",
+        shxDir: String = ""
+    ) async -> CADSnapIndex {
+        guard let bin = resolveBinaryPath(customPath: customBinaryPath) else {
+            return CADSnapIndex(points: [])
+        }
+        let targetLayout = (layout == "auto" || layout == "all" || layout.isEmpty) ? "Model" : layout
+        let escapedPath = jsStringLiteral(fileURL.path)
+        let escapedLayout = jsStringLiteral(targetLayout)
+
+        let script = """
+        const doc = cad.open(\(escapedPath), { layout: \(escapedLayout) });
+        const ents = doc.entities();
+        const pts = [];
+        const seen = new Set();
+        const add = (x, y, k) => {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          const key = Math.round(x * 100) + "," + Math.round(y * 100) + "," + k;
+          if (seen.has(key)) return;
+          seen.add(key);
+          pts.push([Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000, k]);
+        };
+        const limit = 25000;
+        for (let i = 0; i < ents.length && pts.length < limit; i++) {
+          const e = ents[i];
+          if (e.layer_hidden || e.layer_frozen) continue;
+          const t = e.type;
+          if (t === "LINE") {
+            const s = e.start, en = e.end;
+            if (s && en) {
+              add(s[0], s[1], 0);
+              add(en[0], en[1], 0);
+              add((s[0] + en[0]) * 0.5, (s[1] + en[1]) * 0.5, 1);
+            }
+          } else if (t === "CIRCLE") {
+            const c = e.center, r = e.radius;
+            if (c) {
+              add(c[0], c[1], 2);
+              if (Number.isFinite(r) && r > 0) {
+                add(c[0] + r, c[1], 3);
+                add(c[0] - r, c[1], 3);
+                add(c[0], c[1] + r, 3);
+                add(c[0], c[1] - r, 3);
+              }
+            }
+          } else if (t === "ARC") {
+            if (e.center) add(e.center[0], e.center[1], 2);
+            if (Array.isArray(e.vertices) && e.vertices.length >= 2) {
+              const first = e.vertices[0];
+              const last = e.vertices[e.vertices.length - 1];
+              add(first[0], first[1], 0);
+              add(last[0], last[1], 0);
+            }
+          } else if ((t === "LWPOLYLINE" || t === "POLYLINE") && Array.isArray(e.vertices)) {
+            const vs = e.vertices;
+            const step = vs.length > 64 ? Math.ceil(vs.length / 64) : 1;
+            for (let j = 0; j < vs.length && pts.length < limit; j += step) {
+              add(vs[j][0], vs[j][1], 0);
+              if (j + 1 < vs.length && vs.length <= 32) {
+                add((vs[j][0] + vs[j + 1][0]) * 0.5, (vs[j][1] + vs[j + 1][1]) * 0.5, 1);
+              }
+            }
+          }
+        }
+        doc.close();
+        return pts;
+        """
+
+        guard let (stdout, _) = try? await runProcess(executable: bin, arguments: ["eval", "--code", script, "--json"], shxDir: shxDir),
+              let data = stdout.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawPts = root["result"] as? [[Any]]
+        else {
+            return CADSnapIndex(points: [])
+        }
+
+        var parsed: [CADSnapPoint] = []
+        parsed.reserveCapacity(rawPts.count)
+        for row in rawPts where row.count >= 3 {
+            guard let x = (row[0] as? NSNumber)?.doubleValue,
+                  let y = (row[1] as? NSNumber)?.doubleValue,
+                  let kRaw = (row[2] as? NSNumber)?.intValue,
+                  let kind = SnapKind(rawValue: kRaw)
+            else { continue }
+            parsed.append(CADSnapPoint(x: x, y: y, kind: kind))
+        }
+        return CADSnapIndex(points: parsed)
+    }
+
+    func auditDrawing(
+        fileURL: URL,
+        layout: String = "auto",
+        customBinaryPath: String = "",
+        shxDir: String = ""
+    ) async throws -> [CADAuditFinding] {
+        guard let bin = resolveBinaryPath(customPath: customBinaryPath) else {
+            throw CADEngineError.binaryNotFound
+        }
+        var args = ["audit", fileURL.path, "--domain", "mcad", "--json"]
+        if layout != "auto" && layout != "all" && !layout.isEmpty {
+            args.append(contentsOf: ["--layout", layout])
+        }
+        let (stdout, _) = try await runProcess(executable: bin, arguments: args, shxDir: shxDir)
+        guard let data = stdout.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return []
+        }
+
+        var findings: [CADAuditFinding] = []
+        if let dimAnoms = root["dim_anomalies"] as? [[String: Any]] {
+            for (idx, row) in dimAnoms.enumerated() {
+                let shown = (row["display_text"] as? String) ?? (row["text"] as? String) ?? "未知标注"
+                let meas = (row["measured_value"] as? NSNumber)?.doubleValue ?? (row["measured"] as? NSNumber)?.doubleValue
+                let delta = (row["mismatch_delta"] as? NSNumber)?.doubleValue
+                var detail = "标注文本：\(shown)"
+                if let meas { detail += String(format: "，实测几何：%.2f", meas) }
+                if let delta { detail += String(format: "（偏差 %.2f）", delta) }
+                findings.append(CADAuditFinding(
+                    id: "dim_\(idx)",
+                    title: "疑似修改/失真标注",
+                    detail: detail,
+                    severity: "warning"
+                ))
+            }
+        }
+        if let anchorCount = (root["dim_anchor_anomalies_total"] as? Int), anchorCount > 0 {
+            findings.append(CADAuditFinding(
+                id: "anchor_total",
+                title: "尺寸引线锚点偏离",
+                detail: "检测到 \(anchorCount) 处尺寸界线/锚点未精确落在线段端点上。",
+                severity: "info"
+            ))
+        }
+        if let health = root["health"] as? [String: Any],
+           let issues = health["findings"] as? [[String: Any]] {
+            for (idx, row) in issues.prefix(20).enumerated() {
+                let msg = (row["message"] as? String) ?? (row["title"] as? String) ?? ""
+                let sev = (row["severity"] as? String) ?? "info"
+                if !msg.isEmpty {
+                    findings.append(CADAuditFinding(
+                        id: "health_\(idx)",
+                        title: (row["code"] as? String) ?? "规范检查项",
+                        detail: msg,
+                        severity: sev
+                    ))
+                }
+            }
+        }
+        return findings
+    }
+
     func queryTexts(
         fileURL: URL,
         pattern: String,
@@ -218,16 +381,24 @@ final class CADEngine: @unchecked Sendable {
         let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let fsize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 
-        let cacheKeyRaw = "\(fileURL.standardizedFileURL.path)|\(mtime)|\(fsize)|\(theme.rawValue)|\(splitFrames)|\(layout)|\(layer ?? "")|\(showGrid)|\(shxDir)"
+        let cacheKeyRaw = "v2|\(fileURL.standardizedFileURL.path)|\(mtime)|\(fsize)|\(theme.rawValue)|\(splitFrames)|\(layout)|\(layer ?? "")|\(showGrid)|\(shxDir)"
         let digest = SHA256.hash(data: Data(cacheKeyRaw.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         let jobDir = cacheRoot.appendingPathComponent(digest, isDirectory: true)
         try? FileManager.default.createDirectory(at: jobDir, withIntermediateDirectories: true)
 
         let cachedPDF = jobDir.appendingPathComponent("render.pdf")
+        let cachedMetaURL = jobDir.appendingPathComponent("meta.json")
         if FileManager.default.fileExists(atPath: cachedPDF.path),
-           let size = (try? FileManager.default.attributesOfItem(atPath: cachedPDF.path)[.size] as? NSNumber)?.intValue,
-           size > 0 {
-            return CADRenderOutput(pdfURL: cachedPDF, pageCount: 1, frameModeUsed: splitFrames, degradedReasons: [])
+           let metaData = try? Data(contentsOf: cachedMetaURL),
+           let meta = try? JSONDecoder().decode(CachedRenderMeta.self, from: metaData),
+           !meta.pageMappings.isEmpty {
+            return CADRenderOutput(
+                pdfURL: cachedPDF,
+                pageCount: meta.pageCount,
+                frameModeUsed: meta.frameModeUsed,
+                pageMappings: meta.pageMappings,
+                degradedReasons: meta.degradedReasons
+            )
         }
 
         var extraFlags: [String] = ["--theme", theme.rawValue]
@@ -255,14 +426,39 @@ final class CADEngine: @unchecked Sendable {
                     try FileManager.default.copyItem(at: combined, to: cachedPDF)
                     try? FileManager.default.removeItem(at: splitDir)
 
-                    var frameCount = 1
+                    let doc = PDFDocument(url: cachedPDF)
+                    var frameCount = doc?.pageCount ?? 1
                     var degraded: [String] = []
+                    var mappings: [CADPageMapping] = []
+
                     if let data = stdout.data(using: .utf8),
                        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        frameCount = (obj["frame_count"] as? Int) ?? 1
+                        frameCount = (obj["frame_count"] as? Int) ?? frameCount
                         degraded = (obj["pdf_degraded_reasons"] as? [String]) ?? []
+                        if let items = obj["items"] as? [[String: Any]] {
+                            for (idx, row) in items.enumerated() {
+                                let bb = (row["padded_bbox"] as? [NSNumber]) ?? (row["bbox"] as? [NSNumber])
+                                if let bb, bb.count == 4 {
+                                    let mediaBox = doc?.page(at: idx)?.bounds(for: .mediaBox) ?? CGRect(x: 0, y: 0, width: 1190.55, height: 841.89)
+                                    mappings.append(CADPageMapping(
+                                        pageIndex: idx,
+                                        widthPt: Double(mediaBox.width),
+                                        heightPt: Double(mediaBox.height),
+                                        cadMinX: bb[0].doubleValue,
+                                        cadMinY: bb[1].doubleValue,
+                                        cadMaxX: bb[2].doubleValue,
+                                        cadMaxY: bb[3].doubleValue
+                                    ))
+                                }
+                            }
+                        }
                     }
-                    return CADRenderOutput(pdfURL: cachedPDF, pageCount: frameCount, frameModeUsed: true, degradedReasons: degraded)
+
+                    let meta = CachedRenderMeta(pageCount: frameCount, frameModeUsed: true, pageMappings: mappings, degradedReasons: degraded)
+                    if let encoded = try? JSONEncoder().encode(meta) {
+                        try? encoded.write(to: cachedMetaURL, options: .atomic)
+                    }
+                    return CADRenderOutput(pdfURL: cachedPDF, pageCount: frameCount, frameModeUsed: true, pageMappings: mappings, degradedReasons: degraded)
                 }
             }
             try? FileManager.default.removeItem(at: splitDir)
@@ -279,13 +475,35 @@ final class CADEngine: @unchecked Sendable {
 
         var pageCount = 1
         var degraded: [String] = []
+        var mappings: [CADPageMapping] = []
         if let data = stdout.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             pageCount = (obj["total_pages"] as? Int) ?? 1
             degraded = (obj["degraded_reasons"] as? [String]) ?? []
+            if let pages = obj["pages"] as? [[String: Any]] {
+                for (idx, p) in pages.enumerated() {
+                    if let w = (p["width_pt"] as? NSNumber)?.doubleValue,
+                       let h = (p["height_pt"] as? NSNumber)?.doubleValue,
+                       let bb = p["bbox"] as? [NSNumber], bb.count == 4 {
+                        mappings.append(CADPageMapping(
+                            pageIndex: idx,
+                            widthPt: w,
+                            heightPt: h,
+                            cadMinX: bb[0].doubleValue,
+                            cadMinY: bb[1].doubleValue,
+                            cadMaxX: bb[2].doubleValue,
+                            cadMaxY: bb[3].doubleValue
+                        ))
+                    }
+                }
+            }
         }
 
-        return CADRenderOutput(pdfURL: cachedPDF, pageCount: pageCount, frameModeUsed: false, degradedReasons: degraded)
+        let meta = CachedRenderMeta(pageCount: pageCount, frameModeUsed: false, pageMappings: mappings, degradedReasons: degraded)
+        if let encoded = try? JSONEncoder().encode(meta) {
+            try? encoded.write(to: cachedMetaURL, options: .atomic)
+        }
+        return CADRenderOutput(pdfURL: cachedPDF, pageCount: pageCount, frameModeUsed: false, pageMappings: mappings, degradedReasons: degraded)
     }
 
     func exportDrawing(
@@ -362,6 +580,15 @@ final class CADEngine: @unchecked Sendable {
     func clearCache() {
         try? FileManager.default.removeItem(at: cacheRoot)
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+    }
+
+    private func jsStringLiteral(_ str: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [str]),
+           let arr = String(data: data, encoding: .utf8),
+           arr.count >= 2 {
+            return String(arr.dropFirst().dropLast())
+        }
+        return "\"\(str)\""
     }
 
     private func runProcess(

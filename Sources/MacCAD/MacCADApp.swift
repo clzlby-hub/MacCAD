@@ -69,14 +69,14 @@ struct MacCADApp: App {
 
                 Divider()
 
-                Button("导出为矢量 PDF…") {
-                    vm.exportCurrent(format: .pdf)
+                Button(vm.hasVisibleMarkups ? "导出为矢量 PDF（含批注）…" : "导出为矢量 PDF…") {
+                    vm.exportCurrent(format: .pdf, includeMarkups: true)
                 }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(vm.selectedFile == nil)
 
-                Button("导出为高清 PNG…") {
-                    vm.exportCurrent(format: .png)
+                Button(vm.hasVisibleMarkups ? "导出为高清 PNG（含批注）…" : "导出为高清 PNG…") {
+                    vm.exportCurrent(format: .png, includeMarkups: true)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(vm.selectedFile == nil)
@@ -90,6 +90,28 @@ struct MacCADApp: App {
                 }
                 .keyboardShortcut("w", modifiers: [.command])
                 .disabled(vm.selectedFile == nil)
+            }
+
+            CommandGroup(replacing: .undoRedo) {
+                Button("撤销") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    } else {
+                        vm.undoReview()
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command])
+                .disabled(vm.isShowingWelcome)
+
+                Button("重做") {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    } else {
+                        vm.redoReview()
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(vm.isShowingWelcome)
             }
 
             CommandGroup(after: .textEditing) {
@@ -111,6 +133,30 @@ struct MacCADApp: App {
                     vm.canvasTool = .select
                 }
                 .disabled(vm.isShowingWelcome)
+
+                Button("测量工具 (M)") {
+                    vm.activateMeasureGroup()
+                }
+                .disabled(vm.pdfDocument == nil)
+
+                Button("审阅批注工具 (R)") {
+                    vm.activateMarkupGroup()
+                }
+                .disabled(vm.pdfDocument == nil)
+
+                Divider()
+
+                Button("一键自动审图") {
+                    vm.inspectorTab = .review
+                    vm.isInspectorVisible = true
+                    vm.runAutoAudit()
+                }
+                .disabled(vm.selectedFile == nil || vm.isAuditing)
+
+                Button(vm.showMarkups ? "隐藏所有测量与批注" : "显示所有测量与批注") {
+                    vm.showMarkups.toggle()
+                }
+                .disabled(vm.selectedFile == nil)
 
                 Divider()
 

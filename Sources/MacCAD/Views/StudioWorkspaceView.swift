@@ -8,12 +8,12 @@ struct StudioWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Row 1: Integrated document tab bar (supports drag & double-click zoom!)
+            // Row 1: Integrated document tab bar (supports drag & double-click zoom)
             topTabBar
 
             Rectangle().fill(StudioPalette.divider).frame(height: 1)
 
-            // Row 2: Slim CAD options control strip
+            // Row 2: Dynamic context-aware CAD options control strip
             optionsStrip
 
             Rectangle().fill(StudioPalette.divider).frame(height: 1)
@@ -47,6 +47,18 @@ struct StudioWorkspaceView: View {
         .ignoresSafeArea(.all, edges: .top)
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
+        }
+        .sheet(item: $vm.pendingTextMarkup) { _ in
+            TextMarkupSheet(vm: vm)
+                .preferredColorScheme(vm.appAppearance.colorScheme)
+        }
+        .sheet(item: $vm.pendingCalibration) { cal in
+            ScaleCalibrationSheet(vm: vm, pending: cal)
+                .preferredColorScheme(vm.appAppearance.colorScheme)
+        }
+        .sheet(item: $vm.pendingNoteEdit) { edit in
+            EditNoteSheet(vm: vm, edit: edit)
+                .preferredColorScheme(vm.appAppearance.colorScheme)
         }
     }
 
@@ -90,7 +102,7 @@ struct StudioWorkspaceView: View {
                 .frame(width: 26, height: 24)
                 .help("打开图纸或文件夹")
 
-                // Multi-document horizontal tab strip (only wraps tabs; empty space right of tabs stays draggable/double-clickable!)
+                // Multi-document horizontal tab strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(vm.openTabs) { tab in
@@ -141,7 +153,7 @@ struct StudioWorkspaceView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
-                // Explicit draggable/double-clickable spacer between tabs and zoom controls
+                // Draggable & double-click zoom spacer
                 WindowDragArea(allowDoubleClickZoom: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -212,11 +224,11 @@ struct StudioWorkspaceView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Options Strip
+    // MARK: - Dynamic Context-Aware Options Strip
 
     private var optionsStrip: some View {
-        HStack(spacing: 12) {
-            // Active tool indicator + format badge
+        HStack(spacing: 10) {
+            // Active tool badge
             HStack(spacing: 6) {
                 Image(systemName: vm.canvasTool.systemImage)
                     .font(.system(size: 11))
@@ -229,125 +241,379 @@ struct StudioWorkspaceView: View {
 
             Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 16)
 
-            // Compact theme selector pills
-            HStack(spacing: 2) {
-                ForEach(CADTheme.allCases) { t in
-                    let active = vm.theme == t
-                    Button {
-                        vm.setTheme(t)
-                    } label: {
-                        Text(t.title)
-                            .font(.system(size: 11, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .white : StudioPalette.textSecondary)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    .buttonStyle(.plain)
-                }
+            if vm.canvasTool.isMeasureTool {
+                measureOptionsControls
+            } else if vm.canvasTool.isMarkupTool {
+                markupOptionsControls
+            } else {
+                browseOptionsControls
             }
-            .padding(2)
-            .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 6))
 
-            // Compact checkboxes
-            studioCheckbox(title: "自动分框", isOn: Binding(
-                get: { vm.splitFrames },
-                set: { vm.setSplitFrames($0) }
-            ))
-            .help("自动识别真实图框、忽略框外废线并支持多图框分页")
+            Spacer(minLength: 6)
 
-            studioCheckbox(title: "坐标网格", isOn: Binding(
-                get: { vm.showGrid },
-                set: { vm.setShowGrid($0) }
-            ))
-            .help("叠加 CAD 世界坐标网格")
+            exportMenuButton
+                .padding(.trailing, 10)
+        }
+        .frame(height: 34)
+        .background(StudioPalette.optionsBar)
+    }
 
-            // Layout selector
-            if let layouts = vm.inspection?.layouts, layouts.count > 1 {
-                let layoutLabel = vm.selectedLayout == "auto" ? "自动" : (vm.selectedLayout == "all" ? "全部布局" : vm.selectedLayout)
-                Menu {
-                    Button("自动") { vm.setLayout("auto") }
-                    Button("全部布局") { vm.setLayout("all") }
-                    Divider()
-                    ForEach(layouts) { layout in
-                        Button("\(layout.name) (\(layout.entities))") {
-                            vm.setLayout(layout.name)
-                        }
-                    }
+    @ViewBuilder
+    private var browseOptionsControls: some View {
+        // Compact theme selector pills
+        HStack(spacing: 2) {
+            ForEach(CADTheme.allCases) { t in
+                let active = vm.theme == t
+                Button {
+                    vm.setTheme(t)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("布局: \(layoutLabel)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(StudioPalette.textSecondary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5))
-                            .foregroundStyle(StudioPalette.textTertiary)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+                    Text(t.title)
+                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? .white : StudioPalette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .buttonStyle(.plain)
             }
+        }
+        .padding(2)
+        .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 6))
 
-            // Active layer isolation indicator pill
-            if let isolated = vm.isolatedLayer {
-                HStack(spacing: 5) {
-                    Image(systemName: "eye.fill")
-                        .font(.system(size: 10))
-                    Text("隔离图层: \(isolated)")
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    Button {
-                        vm.toggleIsolatedLayer(nil)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(StudioPalette.accent, in: Capsule())
-            }
+        studioCheckbox(title: "自动分框", isOn: Binding(
+            get: { vm.splitFrames },
+            set: { vm.setSplitFrames($0) }
+        ))
+        .help("自动识别真实图框、忽略框外废线并支持多图框分页")
 
-            Spacer()
+        studioCheckbox(title: "坐标网格", isOn: Binding(
+            get: { vm.showGrid },
+            set: { vm.setShowGrid($0) }
+        ))
+        .help("叠加 CAD 世界坐标网格")
 
-            // Export menu on right
+        if let layouts = vm.inspection?.layouts, layouts.count > 1 {
+            let layoutLabel = vm.selectedLayout == "auto" ? "自动" : (vm.selectedLayout == "all" ? "全部布局" : vm.selectedLayout)
             Menu {
-                ForEach(CADExportFormat.allCases) { fmt in
-                    Button("导出为 \(fmt.title)") {
-                        vm.exportCurrent(format: fmt)
-                    }
-                }
+                Button("自动") { vm.setLayout("auto") }
+                Button("全部布局") { vm.setLayout("all") }
                 Divider()
-                Button("用系统“预览”打开") {
-                    vm.openCurrentPDFInPreview()
-                }
-                Button("在访达中显示原图") {
-                    vm.revealSelectedInFinder()
+                ForEach(layouts) { layout in
+                    Button("\(layout.name) (\(layout.entities))") {
+                        vm.setLayout(layout.name)
+                    }
                 }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.and.arrow.up")
+                HStack(spacing: 4) {
+                    Text("布局: \(layoutLabel)")
                         .font(.system(size: 11))
-                    Text("导出")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(StudioPalette.textSecondary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(StudioPalette.textTertiary)
                 }
-                .foregroundStyle(vm.selectedFile == nil ? StudioPalette.textTertiary : StudioPalette.textPrimary)
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .frame(height: 22)
                 .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .disabled(vm.selectedFile == nil)
-            .padding(.trailing, 10)
         }
-        .frame(height: 34)
-        .background(StudioPalette.optionsBar)
+
+        if let isolated = vm.isolatedLayer {
+            HStack(spacing: 5) {
+                Image(systemName: "eye.fill")
+                    .font(.system(size: 10))
+                Text("隔离图层: \(isolated)")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Button {
+                    vm.toggleIsolatedLayer(nil)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(StudioPalette.accent, in: Capsule())
+        }
+
+        if !vm.reviewDoc.items.isEmpty {
+            Button {
+                vm.inspectorTab = .review
+                vm.isInspectorVisible = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: vm.showMarkups ? "checklist" : "eye.slash")
+                        .font(.system(size: 10.5))
+                    Text("审阅 \(vm.reviewDoc.items.count) 项")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                }
+                .foregroundStyle(StudioPalette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(StudioPalette.elevatedSurface, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("查看本图所有测量与审阅批注记录")
+        }
+    }
+
+    @ViewBuilder
+    private var measureOptionsControls: some View {
+        // Measure sub-tool segmented switcher
+        HStack(spacing: 2) {
+            ForEach(CanvasTool.measureTools) { subTool in
+                let active = vm.canvasTool == subTool
+                Button {
+                    vm.canvasTool = subTool
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: subTool.systemImage)
+                            .font(.system(size: 10.5))
+                        Text(subTool.shortTitle)
+                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    }
+                    .foregroundStyle(active ? .white : StudioPalette.textSecondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .help(subTool.title)
+            }
+        }
+        .padding(2)
+        .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 6))
+
+        Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 16)
+
+        // Magnetic Snap toggle + extracted feature points count
+        HStack(spacing: 5) {
+            studioCheckbox(title: "磁吸捕捉", isOn: $vm.snapEnabled)
+                .help("自动吸附端点、中点、圆心与象限点（按住 Option 可临时关闭）")
+
+            if vm.isExtractingSnap {
+                ProgressView()
+                    .controlSize(.mini)
+            } else if vm.snapIndex.totalCount > 0 {
+                Text("\(vm.snapIndex.totalCount)点")
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(StudioPalette.textTertiary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(StudioPalette.subtleFill, in: Capsule())
+            }
+        }
+
+        Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 16)
+
+        // Unit selector pills
+        HStack(spacing: 2) {
+            ForEach(MeasurementUnit.allCases) { u in
+                let active = vm.reviewDoc.unit == u
+                Button {
+                    vm.setMeasurementUnit(u)
+                } label: {
+                    Text(u.title)
+                        .font(.system(size: 10.5, weight: active ? .semibold : .regular).monospaced())
+                        .foregroundStyle(active ? .white : StudioPalette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 20)
+                        .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 5))
+
+        if abs(vm.reviewDoc.calibrationFactor - 1.0) > 1e-4 {
+            Text(String(format: "×%.2f", vm.reviewDoc.calibrationFactor))
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.green)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(Color.green.opacity(0.14), in: Capsule())
+                .help(vm.reviewDoc.calibrationNote ?? "已应用自定义比例校准")
+        }
+
+        Button("完成") {
+            vm.canvasTool = .pan
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(StudioPalette.textSecondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+        .buttonStyle(.plain)
+        .help("退出测量并切回抓手平移 (Esc)")
+    }
+
+    @ViewBuilder
+    private var markupOptionsControls: some View {
+        // Markup sub-tool segmented switcher
+        HStack(spacing: 2) {
+            ForEach(CanvasTool.markupTools) { subTool in
+                let active = vm.canvasTool == subTool
+                Button {
+                    vm.canvasTool = subTool
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: subTool.systemImage)
+                            .font(.system(size: 10.5))
+                        Text(subTool.shortTitle)
+                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    }
+                    .foregroundStyle(active ? .white : StudioPalette.textSecondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .help(subTool.title)
+            }
+        }
+        .padding(2)
+        .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 6))
+
+        Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 16)
+
+        // Color preset dots
+        HStack(spacing: 5) {
+            ForEach(MarkupColorPreset.allCases) { preset in
+                let active = vm.activeMarkupColor == preset
+                Button {
+                    vm.activeMarkupColor = preset
+                } label: {
+                    Circle()
+                        .fill(preset.swiftColor)
+                        .frame(width: 14, height: 14)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white, lineWidth: active ? 2 : 0)
+                                .padding(-2)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        Rectangle().fill(StudioPalette.divider).frame(width: 1, height: 16)
+
+        // Line width selector
+        HStack(spacing: 2) {
+            ForEach([(label: "细", width: 1.6), (label: "中", width: 2.2), (label: "粗", width: 3.4)], id: \.label) { opt in
+                let active = abs(vm.activeLineWidth - opt.width) < 0.2
+                Button {
+                    vm.activeLineWidth = opt.width
+                } label: {
+                    Text(opt.label)
+                        .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? .white : StudioPalette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 20)
+                        .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(StudioPalette.topBar, in: RoundedRectangle(cornerRadius: 5))
+
+        studioCheckbox(title: "显示批注", isOn: $vm.showMarkups)
+
+        HStack(spacing: 4) {
+            Button {
+                vm.undoReview()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 11))
+                    .foregroundStyle(vm.canUndoReview ? StudioPalette.textPrimary : StudioPalette.textTertiary)
+                    .frame(width: 22, height: 22)
+                    .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .disabled(!vm.canUndoReview)
+            .help("撤销 (⌘Z)")
+
+            Button {
+                vm.redoReview()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.system(size: 11))
+                    .foregroundStyle(vm.canRedoReview ? StudioPalette.textPrimary : StudioPalette.textTertiary)
+                    .frame(width: 22, height: 22)
+                    .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .disabled(!vm.canRedoReview)
+            .help("重做 (⇧⌘Z)")
+        }
+
+        Button("完成") {
+            vm.canvasTool = .pan
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(StudioPalette.textSecondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+        .buttonStyle(.plain)
+        .help("退出批注并切回抓手平移 (Esc)")
+    }
+
+    private var exportMenuButton: some View {
+        Menu {
+            if vm.hasVisibleMarkups {
+                Button("导出矢量 PDF（含测量与批注）") {
+                    vm.exportCurrent(format: .pdf, includeMarkups: true)
+                }
+                Button("导出高清 PNG（含测量与批注）") {
+                    vm.exportCurrent(format: .png, includeMarkups: true)
+                }
+                Divider()
+                Button("导出纯净 PDF（不含批注）") {
+                    vm.exportCurrent(format: .pdf, includeMarkups: false)
+                }
+                Button("导出纯净 PNG（不含批注）") {
+                    vm.exportCurrent(format: .png, includeMarkups: false)
+                }
+                Button("导出矢量图 (.svg)") {
+                    vm.exportCurrent(format: .svg, includeMarkups: false)
+                }
+            } else {
+                ForEach(CADExportFormat.allCases) { fmt in
+                    Button("导出为 \(fmt.title)") {
+                        vm.exportCurrent(format: fmt, includeMarkups: false)
+                    }
+                }
+            }
+            Divider()
+            Button("用系统“预览”打开") {
+                vm.openCurrentPDFInPreview()
+            }
+            Button("在访达中显示原图") {
+                vm.revealSelectedInFinder()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 11))
+                Text("导出")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(vm.selectedFile == nil ? StudioPalette.textTertiary : StudioPalette.textPrimary)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(vm.selectedFile == nil)
     }
 
     private func studioCheckbox(title: String, isOn: Binding<Bool>) -> some View {
@@ -366,10 +632,11 @@ struct StudioWorkspaceView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Left Vertical Tool Rail (Hand/Pan & Select right at top!)
+    // MARK: - Left Vertical Tool Rail
 
     private var leftToolRail: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
+            // Canvas interaction tools
             railButton(
                 icon: "hand.raised",
                 active: vm.canvasTool == .pan,
@@ -386,8 +653,27 @@ struct StudioWorkspaceView: View {
                 vm.canvasTool = .select
             }
 
+            railButton(
+                icon: "ruler",
+                active: vm.canvasTool.isMeasureTool,
+                help: "精确测量工具 (M) — 磁吸捕捉端点/中点/圆心测距、角度、面积、坐标"
+            ) {
+                vm.activateMeasureGroup()
+            }
+            .disabled(vm.pdfDocument == nil)
+
+            railButton(
+                icon: "pencil.tip.crop.circle",
+                active: vm.canvasTool.isMarkupTool,
+                help: "审阅批注工具 (R) — 箭头、矩形框、修订云线、手绘与文字批注"
+            ) {
+                vm.activateMarkupGroup()
+            }
+            .disabled(vm.pdfDocument == nil)
+
             railDivider
 
+            // Panels & Inspector tabs
             railButton(
                 icon: "folder",
                 active: vm.isFilesDrawerVisible,
@@ -402,6 +688,23 @@ struct StudioWorkspaceView: View {
                 help: "图层检查器"
             ) {
                 vm.openInspectorTab(.layers)
+            }
+
+            ZStack(alignment: .topTrailing) {
+                railButton(
+                    icon: "checklist",
+                    active: vm.isInspectorVisible && vm.inspectorTab == .review,
+                    help: "审阅与测量记录、自动审图"
+                ) {
+                    vm.openInspectorTab(.review)
+                }
+                if !vm.reviewDoc.items.isEmpty {
+                    Circle()
+                        .fill(StudioPalette.accent)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -2, y: 2)
+                        .allowsHitTesting(false)
+                }
             }
 
             railButton(
@@ -422,6 +725,7 @@ struct StudioWorkspaceView: View {
 
             railDivider
 
+            // Zoom & Render toggles
             railButton(icon: "plus.magnifyingglass", active: false, help: "放大 (⌘+)") {
                 vm.triggerZoom(.zoomIn)
             }
@@ -451,18 +755,18 @@ struct StudioWorkspaceView: View {
                 vm.cycleTheme()
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             railButton(icon: "square.and.arrow.up", active: false, help: "导出 PDF (⌘E)") {
-                vm.exportCurrent(format: .pdf)
+                vm.exportCurrent(format: .pdf, includeMarkups: true)
             }
             .disabled(vm.selectedFile == nil)
 
             SettingsLink {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 14))
+                    .font(.system(size: 13.5))
                     .foregroundStyle(StudioPalette.textSecondary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 30, height: 28)
             }
             .buttonStyle(.plain)
             .help("偏好设置 (⌘,)")
@@ -482,9 +786,9 @@ struct StudioWorkspaceView: View {
     private func railButton(icon: String, active: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 14))
+                .font(.system(size: 13.5))
                 .foregroundStyle(active ? .white : StudioPalette.textSecondary)
-                .frame(width: 30, height: 30)
+                .frame(width: 30, height: 28)
                 .background(active ? StudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -504,7 +808,25 @@ struct StudioWorkspaceView: View {
                     tool: $vm.canvasTool,
                     currentPageIndex: $vm.currentPageIndex,
                     zoomPercent: $vm.zoomPercent,
-                    zoomCommand: vm.zoomCommand
+                    zoomCommand: vm.zoomCommand,
+                    pageMappings: vm.pageMappings,
+                    snapIndex: vm.snapIndex,
+                    snapEnabled: vm.snapEnabled,
+                    reviewItems: vm.reviewDoc.items,
+                    showMarkups: vm.showMarkups,
+                    selectedReviewItemID: vm.selectedReviewItemID,
+                    measurementUnit: vm.reviewDoc.unit,
+                    calibrationFactor: vm.reviewDoc.calibrationFactor,
+                    activeMarkupColor: vm.activeMarkupColor,
+                    activeLineWidth: vm.activeLineWidth,
+                    onActivateMeasure: { vm.activateMeasureGroup() },
+                    onActivateMarkup: { vm.activateMarkupGroup() },
+                    onCommitReviewItem: { item in vm.addReviewItem(item) },
+                    onRequestTextMarkup: { pageIdx, pt in vm.requestTextMarkup(pageIndex: pageIdx, point: pt) },
+                    onRequestCalibration: { pageIdx, p0, p1, rawDist in
+                        vm.requestScaleCalibration(pageIndex: pageIdx, p0: p0, p1: p1, rawDistance: rawDist)
+                    },
+                    onHoverStatus: { hint in vm.cursorHintText = hint }
                 )
             } else if let err = vm.errorMessage {
                 VStack(spacing: 12) {
@@ -628,14 +950,14 @@ struct StudioWorkspaceView: View {
                 .fill(vm.isLoading ? StudioPalette.accent : (vm.errorMessage != nil ? Color.orange : Color.green))
                 .frame(width: 6, height: 6)
 
-            Text(vm.statusMessage)
-                .font(.system(size: 11))
-                .foregroundStyle(StudioPalette.textSecondary)
+            Text(vm.cursorHintText ?? vm.statusMessage)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(vm.cursorHintText != nil ? StudioPalette.textPrimary : StudioPalette.textSecondary)
                 .lineLimit(1)
 
             Spacer()
 
-            Text("H 抓手拖动 · V 选择文本 · 按住空格临时抓手 · 滚轮/双指缩放 · ⌘0 适应窗口")
+            Text("H 抓手 · V 选择 · M 测量 · R 批注 · 空格临时抓手 · Esc 退出")
                 .font(.system(size: 10.5))
                 .foregroundStyle(StudioPalette.textTertiary)
                 .lineLimit(1)
@@ -670,5 +992,233 @@ struct StudioWorkspaceView: View {
             }
         }
         return true
+    }
+}
+
+// MARK: - Review & Calibration Sheets
+
+private struct TextMarkupSheet: View {
+    @Bindable var vm: WorkspaceViewModel
+    @State private var text: String = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "textformat")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(StudioPalette.accent)
+                Text("添加文字批注")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StudioPalette.textPrimary)
+            }
+
+            TextField("输入审阅意见或尺寸备注（例如：此处倒角改 C2）", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(StudioPalette.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(StudioPalette.panelBackground, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.divider, lineWidth: 1))
+                .focused($isFocused)
+                .onSubmit {
+                    submit()
+                }
+
+            HStack(spacing: 8) {
+                Text("标记颜色")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(StudioPalette.textSecondary)
+                ForEach(MarkupColorPreset.allCases) { preset in
+                    let active = vm.activeMarkupColor == preset
+                    Button {
+                        vm.activeMarkupColor = preset
+                    } label: {
+                        Circle()
+                            .fill(preset.swiftColor)
+                            .frame(width: 16, height: 16)
+                            .overlay(Circle().stroke(Color.white, lineWidth: active ? 2 : 0).padding(-2))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    vm.pendingTextMarkup = nil
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("添加批注") {
+                    submit()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .background(StudioPalette.canvasVoid)
+        .onAppear { isFocused = true }
+    }
+
+    private func submit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        vm.commitTextMarkup(text: trimmed)
+    }
+}
+
+private struct ScaleCalibrationSheet: View {
+    @Bindable var vm: WorkspaceViewModel
+    let pending: PendingCalibration
+    @State private var inputMM: String = ""
+    @FocusState private var isFocused: Bool
+
+    private var parsedMM: Double? {
+        Double(inputMM.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "tuningfork")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(StudioPalette.accent)
+                Text("图纸比例校准")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StudioPalette.textPrimary)
+            }
+
+            Text("适用于非 1:1 比例绘制的图纸（如 1:2、1:10 装配图）。输入刚才量取线段的图纸真实标注值（毫米），后续所有测量自动按实际尺寸换算。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(StudioPalette.textSecondary)
+
+            HStack {
+                Text("刚才量取的原始图元长度")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StudioPalette.textSecondary)
+                Spacer()
+                Text(String(format: "%.3f", pending.rawDistance))
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(StudioPalette.textPrimary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(StudioPalette.panelBackground, in: RoundedRectangle(cornerRadius: 7))
+
+            HStack(spacing: 8) {
+                Text("实际标注长度")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(StudioPalette.textPrimary)
+                TextField("例如 185", text: $inputMM)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(StudioPalette.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(StudioPalette.panelBackground, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.divider, lineWidth: 1))
+                    .focused($isFocused)
+                    .onSubmit { apply() }
+                Text("mm")
+                    .font(.system(size: 12).monospaced())
+                    .foregroundStyle(StudioPalette.textSecondary)
+            }
+
+            if let mm = parsedMM, mm > 0 {
+                let factor = mm / pending.rawDistance
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green)
+                    Text(String(format: "校准换算系数：×%.4f", factor))
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    vm.pendingCalibration = nil
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("应用比例") {
+                    apply()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled((parsedMM ?? 0) <= 0)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .background(StudioPalette.canvasVoid)
+        .onAppear { isFocused = true }
+    }
+
+    private func apply() {
+        guard let mm = parsedMM, mm > 0 else { return }
+        vm.applyScaleCalibration(knownRealMM: mm)
+    }
+}
+
+private struct EditNoteSheet: View {
+    @Bindable var vm: WorkspaceViewModel
+    let edit: PendingNoteEdit
+    @State private var noteText: String = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(StudioPalette.accent)
+                Text("编辑\(edit.title)备注")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(StudioPalette.textPrimary)
+            }
+
+            TextField("输入备注文字（留空清除备注）", text: $noteText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(StudioPalette.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(StudioPalette.panelBackground, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(StudioPalette.divider, lineWidth: 1))
+                .focused($isFocused)
+                .onSubmit {
+                    vm.saveEditedNote(id: edit.id, note: noteText)
+                }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    vm.pendingNoteEdit = nil
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("保存") {
+                    vm.saveEditedNote(id: edit.id, note: noteText)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .background(StudioPalette.canvasVoid)
+        .onAppear {
+            noteText = edit.initialNote
+            isFocused = true
+        }
     }
 }

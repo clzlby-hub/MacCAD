@@ -28,6 +28,19 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 enum CanvasTool: String, CaseIterable, Identifiable {
     case pan = "pan"
     case select = "select"
+    // Measurement tools
+    case measureDistance = "measureDistance"
+    case measurePolyline = "measurePolyline"
+    case measureAngle = "measureAngle"
+    case measureArea = "measureArea"
+    case measurePoint = "measurePoint"
+    case calibrateScale = "calibrateScale"
+    // Review markup tools
+    case markupArrow = "markupArrow"
+    case markupRect = "markupRect"
+    case markupCloud = "markupCloud"
+    case markupFreehand = "markupFreehand"
+    case markupText = "markupText"
 
     var id: String { rawValue }
 
@@ -35,6 +48,35 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .pan: return "抓手平移"
         case .select: return "选择文本"
+        case .measureDistance: return "两点测距"
+        case .measurePolyline: return "连续测距"
+        case .measureAngle: return "角度测量"
+        case .measureArea: return "面积周长"
+        case .measurePoint: return "点坐标"
+        case .calibrateScale: return "比例校准"
+        case .markupArrow: return "箭头批注"
+        case .markupRect: return "矩形框"
+        case .markupCloud: return "修订云线"
+        case .markupFreehand: return "手绘线"
+        case .markupText: return "文字批注"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .pan: return "抓手"
+        case .select: return "选择"
+        case .measureDistance: return "距离"
+        case .measurePolyline: return "连续"
+        case .measureAngle: return "角度"
+        case .measureArea: return "面积"
+        case .measurePoint: return "坐标"
+        case .calibrateScale: return "校准"
+        case .markupArrow: return "箭头"
+        case .markupRect: return "矩形"
+        case .markupCloud: return "云线"
+        case .markupFreehand: return "手绘"
+        case .markupText: return "文字"
         }
     }
 
@@ -42,8 +84,45 @@ enum CanvasTool: String, CaseIterable, Identifiable {
         switch self {
         case .pan: return "hand.raised"
         case .select: return "cursorarrow"
+        case .measureDistance: return "ruler"
+        case .measurePolyline: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .measureAngle: return "angle"
+        case .measureArea: return "pentagon"
+        case .measurePoint: return "scope"
+        case .calibrateScale: return "tuningfork"
+        case .markupArrow: return "arrow.up.right"
+        case .markupRect: return "rectangle"
+        case .markupCloud: return "cloud"
+        case .markupFreehand: return "scribble.variable"
+        case .markupText: return "textformat"
         }
     }
+
+    var isMeasureTool: Bool {
+        switch self {
+        case .measureDistance, .measurePolyline, .measureAngle, .measureArea, .measurePoint, .calibrateScale:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isMarkupTool: Bool {
+        switch self {
+        case .markupArrow, .markupRect, .markupCloud, .markupFreehand, .markupText:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static let measureTools: [CanvasTool] = [
+        .measureDistance, .measurePolyline, .measureAngle, .measureArea, .measurePoint, .calibrateScale
+    ]
+
+    static let markupTools: [CanvasTool] = [
+        .markupArrow, .markupRect, .markupCloud, .markupFreehand, .markupText
+    ]
 }
 
 enum CADTheme: String, CaseIterable, Identifiable {
@@ -88,6 +167,7 @@ enum CADExportFormat: String, CaseIterable, Identifiable {
 
 enum InspectorTab: String, CaseIterable, Identifiable {
     case layers = "layers"
+    case review = "review"
     case text = "text"
     case info = "info"
 
@@ -96,6 +176,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .layers: return "图层"
+        case .review: return "审阅"
         case .text: return "文本"
         case .info: return "信息"
         }
@@ -173,13 +254,58 @@ struct CADTextItem: Identifiable, Hashable {
     let y: Double
 }
 
-struct CADBoundingBox: Hashable {
+struct CADBoundingBox: Codable, Hashable {
     let xmin: Double
     let ymin: Double
     let xmax: Double
     let ymax: Double
     let width: Double
     let height: Double
+}
+
+struct CADPageMapping: Codable, Hashable {
+    let pageIndex: Int
+    let widthPt: Double
+    let heightPt: Double
+    let cadMinX: Double
+    let cadMinY: Double
+    let cadMaxX: Double
+    let cadMaxY: Double
+
+    static let pdfMarginPt: Double = 22.0
+
+    var cadWidth: Double { max(1e-6, cadMaxX - cadMinX) }
+    var cadHeight: Double { max(1e-6, cadMaxY - cadMinY) }
+
+    var scalePtPerCAD: Double {
+        let usableW = max(1.0, widthPt - 2.0 * Self.pdfMarginPt)
+        let usableH = max(1.0, heightPt - 2.0 * Self.pdfMarginPt)
+        return min(usableW / cadWidth, usableH / cadHeight)
+    }
+
+    var offsetX: Double {
+        (widthPt - cadWidth * scalePtPerCAD) / 2.0
+    }
+
+    var offsetY: Double {
+        (heightPt - cadHeight * scalePtPerCAD) / 2.0
+    }
+
+    func cadToPDF(_ pt: CADPoint) -> CGPoint {
+        let s = scalePtPerCAD
+        return CGPoint(
+            x: offsetX + (pt.x - cadMinX) * s,
+            y: offsetY + (pt.y - cadMinY) * s
+        )
+    }
+
+    func pdfToCAD(_ pt: CGPoint) -> CADPoint {
+        let s = scalePtPerCAD
+        return CADPoint(
+            x: cadMinX + (Double(pt.x) - offsetX) / s,
+            y: cadMinY + (Double(pt.y) - offsetY) / s
+        )
+    }
 }
 
 struct CADInspectionResult {
@@ -200,6 +326,7 @@ struct CADRenderOutput {
     let pdfURL: URL
     let pageCount: Int
     let frameModeUsed: Bool
+    let pageMappings: [CADPageMapping]
     let degradedReasons: [String]
 }
 

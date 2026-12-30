@@ -4,6 +4,26 @@ import Observation
 import PDFKit
 import UniformTypeIdentifiers
 
+struct PendingTextMarkup: Identifiable {
+    let id = UUID()
+    let pageIndex: Int
+    let point: CADPoint
+}
+
+struct PendingCalibration: Identifiable {
+    let id = UUID()
+    let pageIndex: Int
+    let p0: CADPoint
+    let p1: CADPoint
+    let rawDistance: Double
+}
+
+struct PendingNoteEdit: Identifiable {
+    let id: UUID
+    let title: String
+    let initialNote: String
+}
+
 @MainActor
 @Observable
 final class WorkspaceViewModel {
@@ -15,10 +35,28 @@ final class WorkspaceViewModel {
         didSet { UserDefaults.standard.set(appAppearance.rawValue, forKey: "MacCAD.appAppearance") }
     }
 
-    // Active Canvas Interaction Tool (Pan/Hand by default!)
-    var canvasTool: CanvasTool {
-        didSet { UserDefaults.standard.set(canvasTool.rawValue, forKey: "MacCAD.defaultCanvasTool") }
+    // Default startup browsing tool (Pan or Select only)
+    var defaultCanvasTool: CanvasTool {
+        didSet {
+            let safe: CanvasTool = (defaultCanvasTool == .select) ? .select : .pan
+            UserDefaults.standard.set(safe.rawValue, forKey: "MacCAD.defaultCanvasTool")
+        }
     }
+
+    // Active Canvas Interaction Tool (Pan/Hand by default)
+    var canvasTool: CanvasTool = .pan {
+        didSet {
+            if canvasTool.isMeasureTool {
+                lastMeasureTool = canvasTool
+            } else if canvasTool.isMarkupTool {
+                lastMarkupTool = canvasTool
+            } else {
+                cursorHintText = nil
+            }
+        }
+    }
+    var lastMeasureTool: CanvasTool = .measureDistance
+    var lastMarkupTool: CanvasTool = .markupArrow
 
     // Saved locations for Welcome dialog (persisted)
     var pinnedFolders: [SavedLocation] = []
@@ -60,8 +98,36 @@ final class WorkspaceViewModel {
     var currentPDFURL: URL?
     var currentPageIndex: Int = 0
     var pageCount: Int = 0
+    var pageMappings: [CADPageMapping] = []
     var zoomCommand: ZoomCommand?
     var zoomPercent: Int = 100
+
+    // Magnetic Snap state
+    var snapIndex: CADSnapIndex = CADSnapIndex(points: [])
+    var snapEnabled: Bool {
+        didSet { UserDefaults.standard.set(snapEnabled, forKey: "MacCAD.snapEnabled") }
+    }
+    var isExtractingSnap: Bool = false
+
+    // Review & Measurement state (persisted per drawing in Application Support)
+    var reviewDoc: DrawingReviewDocument = DrawingReviewDocument(filePath: "")
+    var showMarkups: Bool = true
+    var selectedReviewItemID: UUID? = nil
+    var activeMarkupColor: MarkupColorPreset = .red
+    var activeLineWidth: Double = 2.2
+    var auditFindings: [CADAuditFinding] = []
+    var isAuditing: Bool = false
+    var hasRunAudit: Bool = false
+    var cursorHintText: String? = nil
+
+    // Interactive sheets
+    var pendingTextMarkup: PendingTextMarkup? = nil
+    var pendingCalibration: PendingCalibration? = nil
+    var pendingNoteEdit: PendingNoteEdit? = nil
+
+    // Undo / Redo for review items
+    private var undoStack: [[ReviewItem]] = []
+    private var redoStack: [[ReviewItem]] = []
 
     // Metadata & Status
     var inspection: CADInspectionResult?
@@ -81,6 +147,8 @@ final class WorkspaceViewModel {
 
     private var loadTask: Task<Void, Never>?
     private var queryTask: Task<Void, Never>?
+    private var snapTask: Task<Void, Never>?
+    private var auditTask: Task<Void, Never>?
 
     private let pinnedKey = "MacCAD.pinnedFolders.v1"
     private let recentKey = "MacCAD.recentItems.v1"
@@ -88,10 +156,14 @@ final class WorkspaceViewModel {
     init() {
         let ud = UserDefaults.standard
         self.appAppearance = AppAppearance(rawValue: ud.string(forKey: "MacCAD.appAppearance") ?? "") ?? .dark
-        self.canvasTool = CanvasTool(rawValue: ud.string(forKey: "MacCAD.defaultCanvasTool") ?? "") ?? .pan
+        let savedDefaultTool = CanvasTool(rawValue: ud.string(forKey: "MacCAD.defaultCanvasTool") ?? "") ?? .pan
+        let safeDefault: CanvasTool = (savedDefaultTool == .select) ? .select : .pan
+        self.defaultCanvasTool = safeDefault
+        self.canvasTool = safeDefault
         self.theme = CADTheme(rawValue: ud.string(forKey: "MacCAD.defaultCADTheme") ?? "") ?? .dark
         self.splitFrames = ud.object(forKey: "MacCAD.defaultSplitFrames") as? Bool ?? true
         self.showGrid = ud.object(forKey: "MacCAD.defaultShowGrid") as? Bool ?? false
+        self.snapEnabled = ud.object(forKey: "MacCAD.snapEnabled") as? Bool ?? true
         self.customBinaryPath = ud.string(forKey: "MacCAD.customBinaryPath") ?? ""
         self.shxFontsDir = ud.string(forKey: "MacCAD.shxFontsDir") ?? ""
         loadSavedLocations()
@@ -103,6 +175,21 @@ final class WorkspaceViewModel {
     var selectedFile: CADFileItem? {
         guard let id = activeTabID else { return nil }
         return openTabs.first(where: { $0.id == id }) ?? folderFiles.first(where: { $0.id == id })
+    }
+
+    var canUndoReview: Bool { !undoStack.isEmpty }
+    var canRedoReview: Bool { !redoStack.isEmpty }
+
+    var hasVisibleMarkups: Bool {
+        showMarkups && reviewDoc.items.contains(where: \.isVisible)
+    }
+
+    var measurementItemCount: Int {
+        reviewDoc.items.filter { $0.kind.isMeasurement }.count
+    }
+
+    var markupItemCount: Int {
+        reviewDoc.items.filter { !$0.kind.isMeasurement }.count
     }
 
     var filteredFolderFiles: [CADFileItem] {
@@ -147,6 +234,24 @@ final class WorkspaceViewModel {
     func refreshEngineInfo() async {
         resolvedEnginePath = CADEngine.shared.resolveBinaryPath(customPath: customBinaryPath)
         engineVersion = await CADEngine.shared.engineVersion(customPath: customBinaryPath)
+    }
+
+    // MARK: - Tool Activation Helpers
+
+    func activateMeasureGroup() {
+        canvasTool = lastMeasureTool
+    }
+
+    func activateMarkupGroup() {
+        canvasTool = lastMarkupTool
+    }
+
+    func setDefaultBrowseTool(_ tool: CanvasTool) {
+        let safe: CanvasTool = (tool == .select) ? .select : .pan
+        defaultCanvasTool = safe
+        if !canvasTool.isMeasureTool && !canvasTool.isMarkupTool {
+            canvasTool = safe
+        }
     }
 
     // MARK: - Welcome & Saved Locations
@@ -304,6 +409,8 @@ final class WorkspaceViewModel {
         } else {
             activeTabID = nil
             pdfDocument = nil
+            pageMappings = []
+            snapIndex = CADSnapIndex(points: [])
             inspection = nil
             errorMessage = "所选文件夹中未找到 .dwg 或 .dxf 图纸文件。"
             statusMessage = "文件夹为空"
@@ -324,6 +431,19 @@ final class WorkspaceViewModel {
             drawingTextQuery = ""
             queriedTexts = []
             currentPageIndex = 0
+            pageMappings = []
+            snapIndex = CADSnapIndex(points: [])
+            cursorHintText = nil
+
+            // Load persisted review document for this drawing
+            reviewDoc = ReviewStore.shared.load(for: item.url)
+            undoStack.removeAll()
+            redoStack.removeAll()
+            selectedReviewItemID = nil
+            auditTask?.cancel()
+            auditFindings = []
+            isAuditing = false
+            hasRunAudit = false
         }
         reloadCurrentDrawing(includeInspect: true)
     }
@@ -334,11 +454,24 @@ final class WorkspaceViewModel {
         openTabs.remove(at: idx)
 
         if openTabs.isEmpty {
+            loadTask?.cancel()
+            snapTask?.cancel()
+            auditTask?.cancel()
             activeTabID = nil
             pdfDocument = nil
             currentPDFURL = nil
             inspection = nil
             pageCount = 0
+            pageMappings = []
+            snapIndex = CADSnapIndex(points: [])
+            reviewDoc = DrawingReviewDocument(filePath: "")
+            undoStack.removeAll()
+            redoStack.removeAll()
+            selectedReviewItemID = nil
+            auditFindings = []
+            hasRunAudit = false
+            isAuditing = false
+            cursorHintText = nil
             statusMessage = "就绪"
             if folderFiles.isEmpty {
                 isShowingWelcome = true
@@ -349,6 +482,193 @@ final class WorkspaceViewModel {
         if wasActive {
             let nextIdx = min(idx, openTabs.count - 1)
             selectFile(openTabs[nextIdx])
+        }
+    }
+
+    // MARK: - Review, Measurement & Audit
+
+    private func pushUndoSnapshot() {
+        undoStack.append(reviewDoc.items)
+        if undoStack.count > 60 {
+            undoStack.removeFirst()
+        }
+        redoStack.removeAll()
+    }
+
+    private func persistReviewDoc() {
+        guard let file = selectedFile else { return }
+        ReviewStore.shared.save(reviewDoc, for: file.url)
+    }
+
+    func addReviewItem(_ item: ReviewItem) {
+        pushUndoSnapshot()
+        reviewDoc.items.append(item)
+        selectedReviewItemID = item.id
+        showMarkups = true
+        persistReviewDoc()
+        let summary = item.primarySummary(unit: reviewDoc.unit, calibration: reviewDoc.calibrationFactor)
+        statusMessage = "已添加\(item.kind.title)：\(summary)"
+    }
+
+    func requestTextMarkup(pageIndex: Int, point: CADPoint) {
+        pendingTextMarkup = PendingTextMarkup(pageIndex: pageIndex, point: point)
+    }
+
+    func commitTextMarkup(text: String) {
+        guard let pending = pendingTextMarkup else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingTextMarkup = nil
+        guard !trimmed.isEmpty else { return }
+        let item = ReviewItem(
+            pageIndex: pending.pageIndex,
+            kind: .text,
+            points: [pending.point],
+            colorHex: activeMarkupColor.rawValue,
+            lineWidth: activeLineWidth,
+            note: trimmed
+        )
+        addReviewItem(item)
+    }
+
+    func requestScaleCalibration(pageIndex: Int, p0: CADPoint, p1: CADPoint, rawDistance: Double) {
+        guard rawDistance > 1e-6 else { return }
+        pendingCalibration = PendingCalibration(pageIndex: pageIndex, p0: p0, p1: p1, rawDistance: rawDistance)
+    }
+
+    func applyScaleCalibration(knownRealMM: Double) {
+        guard let pending = pendingCalibration, knownRealMM > 0, pending.rawDistance > 1e-6 else {
+            pendingCalibration = nil
+            return
+        }
+        let factor = knownRealMM / pending.rawDistance
+        reviewDoc.calibrationFactor = factor
+        reviewDoc.calibrationNote = String(format: "按 %.2f mm 校准 (×%.4f)", knownRealMM, factor)
+        pendingCalibration = nil
+        persistReviewDoc()
+
+        // Drop a calibrated reference measurement so user immediately sees the verified value
+        let refItem = ReviewItem(
+            pageIndex: pending.pageIndex,
+            kind: .distance,
+            points: [pending.p0, pending.p1],
+            colorHex: "#22C55E",
+            lineWidth: 2.0,
+            note: "校准基准"
+        )
+        addReviewItem(refItem)
+        canvasTool = .measureDistance
+        statusMessage = String(format: "比例已校准（×%.4f），后续测量自动按真实尺寸换算", factor)
+    }
+
+    func resetScaleCalibration() {
+        reviewDoc.calibrationFactor = 1.0
+        reviewDoc.calibrationNote = nil
+        persistReviewDoc()
+        statusMessage = "已恢复默认 1:1 比例"
+    }
+
+    func setMeasurementUnit(_ unit: MeasurementUnit) {
+        guard reviewDoc.unit != unit else { return }
+        reviewDoc.unit = unit
+        persistReviewDoc()
+    }
+
+    func selectReviewItem(_ item: ReviewItem) {
+        selectedReviewItemID = item.id
+        if item.pageIndex >= 0 && item.pageIndex < pageCount {
+            currentPageIndex = item.pageIndex
+        }
+    }
+
+    func toggleReviewItemVisibility(id: UUID) {
+        guard let idx = reviewDoc.items.firstIndex(where: { $0.id == id }) else { return }
+        pushUndoSnapshot()
+        reviewDoc.items[idx].isVisible.toggle()
+        persistReviewDoc()
+    }
+
+    func deleteReviewItem(id: UUID) {
+        guard reviewDoc.items.contains(where: { $0.id == id }) else { return }
+        pushUndoSnapshot()
+        reviewDoc.items.removeAll { $0.id == id }
+        if selectedReviewItemID == id {
+            selectedReviewItemID = nil
+        }
+        persistReviewDoc()
+    }
+
+    func beginEditingNote(for item: ReviewItem) {
+        pendingNoteEdit = PendingNoteEdit(id: item.id, title: item.kind.title, initialNote: item.note)
+    }
+
+    func saveEditedNote(id: UUID, note: String) {
+        pendingNoteEdit = nil
+        guard let idx = reviewDoc.items.firstIndex(where: { $0.id == id }) else { return }
+        pushUndoSnapshot()
+        reviewDoc.items[idx].note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistReviewDoc()
+    }
+
+    func clearAllReviewItems() {
+        guard !reviewDoc.items.isEmpty else { return }
+        pushUndoSnapshot()
+        reviewDoc.items.removeAll()
+        selectedReviewItemID = nil
+        persistReviewDoc()
+        statusMessage = "已清空当前图纸的所有测量与批注"
+    }
+
+    func undoReview() {
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(reviewDoc.items)
+        reviewDoc.items = prev
+        if let sel = selectedReviewItemID, !reviewDoc.items.contains(where: { $0.id == sel }) {
+            selectedReviewItemID = nil
+        }
+        persistReviewDoc()
+        statusMessage = "已撤销上一步批注/测量"
+    }
+
+    func redoReview() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(reviewDoc.items)
+        reviewDoc.items = next
+        persistReviewDoc()
+        statusMessage = "已重做批注/测量"
+    }
+
+    func runAutoAudit() {
+        auditTask?.cancel()
+        guard let file = selectedFile else { return }
+        isAuditing = true
+        statusMessage = "正在执行自动审图（检查假尺寸/锚点异常）…"
+        let layout = selectedLayout
+        let binPath = customBinaryPath
+        let shx = shxFontsDir
+
+        auditTask = Task {
+            do {
+                let findings = try await CADEngine.shared.auditDrawing(
+                    fileURL: file.url,
+                    layout: layout,
+                    customBinaryPath: binPath,
+                    shxDir: shx
+                )
+                guard !Task.isCancelled else { return }
+                auditFindings = findings
+                hasRunAudit = true
+                isAuditing = false
+                if findings.isEmpty {
+                    statusMessage = "自动审图完成：未发现假尺寸或明显规范异常"
+                } else {
+                    statusMessage = "自动审图完成：发现 \(findings.count) 项待核对提示"
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                isAuditing = false
+                errorMessage = error.localizedDescription
+                statusMessage = "自动审图失败"
+            }
         }
     }
 
@@ -453,6 +773,10 @@ final class WorkspaceViewModel {
         let binPath = customBinaryPath
         let shx = shxFontsDir
 
+        if includeInspect {
+            startSnapExtraction(for: file, layout: layout, customBinaryPath: binPath, shxDir: shx)
+        }
+
         loadTask = Task {
             do {
                 async let renderTask = CADEngine.shared.renderToPDF(
@@ -504,11 +828,28 @@ final class WorkspaceViewModel {
         }
     }
 
+    private func startSnapExtraction(for file: CADFileItem, layout: String, customBinaryPath: String, shxDir: String) {
+        snapTask?.cancel()
+        isExtractingSnap = true
+        snapTask = Task {
+            let index = await CADEngine.shared.extractSnapIndex(
+                fileURL: file.url,
+                layout: layout,
+                customBinaryPath: customBinaryPath,
+                shxDir: shxDir
+            )
+            guard !Task.isCancelled else { return }
+            snapIndex = index
+            isExtractingSnap = false
+        }
+    }
+
     private func applyRenderedPDF(_ output: CADRenderOutput) {
         if let doc = PDFDocument(url: output.pdfURL) {
             pdfDocument = doc
             currentPDFURL = output.pdfURL
             pageCount = doc.pageCount
+            pageMappings = output.pageMappings
             if currentPageIndex >= doc.pageCount {
                 currentPageIndex = 0
             }
@@ -519,17 +860,53 @@ final class WorkspaceViewModel {
 
     // MARK: - Export & Finder
 
-    func exportCurrent(format: CADExportFormat) {
+    func exportCurrent(format: CADExportFormat, includeMarkups: Bool = true) {
         guard let file = selectedFile else { return }
+        let useAnnotated = includeMarkups && hasVisibleMarkups && (format == .pdf || format == .png) && currentPDFURL != nil
+
         let panel = NSSavePanel()
-        panel.title = "导出 \(format.title)"
+        panel.title = useAnnotated ? "导出（含测量与批注）\(format.title)" : "导出 \(format.title)"
         let baseName = file.url.deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = "\(baseName).\(format.rawValue)"
+        let suffix = useAnnotated ? "_审阅批注" : ""
+        panel.nameFieldStringValue = "\(baseName)\(suffix).\(format.rawValue)"
         panel.allowedContentTypes = [UTType(filenameExtension: format.rawValue) ?? .data]
 
         guard panel.runModal() == .OK, let dest = panel.url else { return }
 
         statusMessage = "正在导出 \(dest.lastPathComponent)…"
+
+        if useAnnotated, let srcPDF = currentPDFURL {
+            do {
+                if format == .pdf {
+                    try ReviewDrawingRenderer.exportAnnotatedPDF(
+                        sourcePDFURL: srcPDF,
+                        destinationURL: dest,
+                        pageMappings: pageMappings,
+                        items: reviewDoc.items,
+                        unit: reviewDoc.unit,
+                        calibrationFactor: reviewDoc.calibrationFactor
+                    )
+                } else if format == .png {
+                    try ReviewDrawingRenderer.exportAnnotatedPNG(
+                        sourcePDFURL: srcPDF,
+                        pageIndex: currentPageIndex,
+                        destinationURL: dest,
+                        pageMappings: pageMappings,
+                        items: reviewDoc.items,
+                        unit: reviewDoc.unit,
+                        calibrationFactor: reviewDoc.calibrationFactor,
+                        theme: theme
+                    )
+                }
+                statusMessage = "已导出带批注文件：\(dest.lastPathComponent)"
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = "导出失败"
+            }
+            return
+        }
+
         let currentTheme = theme
         let useSplit = splitFrames
         let layout = selectedLayout

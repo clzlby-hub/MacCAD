@@ -34,7 +34,7 @@ struct SettingsView: View {
     @State private var cacheSizeBytes: Int64 = 0
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
     }
 
     var body: some View {
@@ -113,7 +113,7 @@ struct SettingsView: View {
             }
             .background(StudioPalette.canvasVoid)
         }
-        .frame(width: 650, height: 440)
+        .frame(width: 650, height: 460)
         .preferredColorScheme(vm.appAppearance.colorScheme)
         .onAppear {
             refreshCacheSize()
@@ -160,19 +160,33 @@ struct SettingsView: View {
                 }
             }
 
-            settingsCard("画布交互与默认选项") {
+            settingsCard("画布交互与测量选项") {
                 settingsRow(
                     title: "默认画布工具",
                     subtitle: "放大图纸后使用“抓手平移”可直接左键拖动移动图纸"
                 ) {
-                    Picker("", selection: $vm.canvasTool) {
-                        ForEach(CanvasTool.allCases) { tool in
+                    Picker("", selection: Binding(
+                        get: { vm.defaultCanvasTool },
+                        set: { vm.setDefaultBrowseTool($0) }
+                    )) {
+                        ForEach([CanvasTool.pan, CanvasTool.select]) { tool in
                             Text(tool.title).tag(tool)
                         }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 170)
+                }
+
+                cardDivider
+
+                settingsRow(
+                    title: "测量时开启磁吸捕捉",
+                    subtitle: "自动吸附直线端点、中点、圆心与象限点（按住 Option 可临时暂停）"
+                ) {
+                    Toggle("", isOn: $vm.snapEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
                 }
 
                 cardDivider
@@ -316,6 +330,27 @@ struct SettingsView: View {
                 }
             }
 
+            settingsCard("审阅批注本地存储") {
+                settingsRow(
+                    title: "非破坏性批注记录",
+                    subtitle: "每张图纸的测量与批注独立保存在 ~/Library/Application Support/MacCAD/Reviews，绝不改写原 DWG 文件"
+                ) {
+                    Button("在访达中打开") {
+                        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                        if let dir = appSupport?.appendingPathComponent("MacCAD/Reviews", isDirectory: true) {
+                            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(dir)
+                        }
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(StudioPalette.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 6))
+                    .buttonStyle(.plain)
+                }
+            }
+
             settingsCard("起始页历史记录") {
                 settingsRow(
                     title: "最近打开列表",
@@ -338,12 +373,22 @@ struct SettingsView: View {
 
     private var shortcutsPane: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard("画布操作与常用快捷键") {
+            settingsCard("画布操作、测量与审阅快捷键") {
                 shortcutRow("抓手平移工具（默认）", "H / 左键拖动 / 中键拖动")
                 cardDivider
-                shortcutRow("临时切换抓手平移", "按住 空格键 + 拖动")
+                shortcutRow("临时切换抓手平移（测量中可用）", "按住 空格键 + 拖动")
                 cardDivider
                 shortcutRow("选择文本工具", "V")
+                cardDivider
+                shortcutRow("测量工具（测距/连续/角度/面积/坐标）", "M")
+                cardDivider
+                shortcutRow("审阅批注（箭头/矩形/云线/手绘/文字）", "R")
+                cardDivider
+                shortcutRow("临时暂停磁吸捕捉", "按住 ⌥ (Option)")
+                cardDivider
+                shortcutRow("结束连续测量 / 取消当前绘制", "双击 / 右键 / 回车  ·  Esc")
+                cardDivider
+                shortcutRow("撤销 / 重做测量与批注", "⌘Z  /  ⇧⌘Z")
                 cardDivider
                 shortcutRow("放大 / 缩小", "⌘+  /  ⌘-  或 滚轮 / 双指捏合")
                 cardDivider
@@ -355,7 +400,7 @@ struct SettingsView: View {
                 cardDivider
                 shortcutRow("打开图纸 / 文件夹", "⌘O  /  ⇧⌘O")
                 cardDivider
-                shortcutRow("导出 PDF / PNG", "⌘E  /  ⇧⌘E")
+                shortcutRow("导出 PDF / PNG（支持含批注）", "⌘E  /  ⇧⌘E")
                 cardDivider
                 shortcutRow("返回起始页 / 偏好设置", "⇧⌘N  /  ⌘,")
             }
