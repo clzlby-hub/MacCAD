@@ -529,10 +529,12 @@ struct InspectorView: View {
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(vm.auditFindings) { f in
+                            let isCritical = (f.severity == "critical" || f.severity == "high" || f.severity == "error")
+                            let isWarn = (f.severity == "warning")
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: f.severity == "warning" || f.severity == "error" ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                                Image(systemName: (isCritical || isWarn) ? "exclamationmark.triangle.fill" : "info.circle.fill")
                                     .font(.system(size: 12))
-                                    .foregroundStyle(f.severity == "warning" || f.severity == "error" ? .orange : StudioPalette.accent)
+                                    .foregroundStyle(isCritical ? .red : (isWarn ? .orange : StudioPalette.accent))
                                     .padding(.top, 1)
 
                                 VStack(alignment: .leading, spacing: 3) {

@@ -287,17 +287,30 @@ final class CADEngine: @unchecked Sendable {
         var findings: [CADAuditFinding] = []
         if let dimAnoms = root["dim_anomalies"] as? [[String: Any]] {
             for (idx, row) in dimAnoms.enumerated() {
-                let shown = (row["display_text"] as? String) ?? (row["text"] as? String) ?? "未知标注"
-                let meas = (row["measured_value"] as? NSNumber)?.doubleValue ?? (row["measured"] as? NSNumber)?.doubleValue
-                let delta = (row["mismatch_delta"] as? NSNumber)?.doubleValue
-                var detail = "标注文本：\(shown)"
-                if let meas { detail += String(format: "，实测几何：%.2f", meas) }
-                if let delta { detail += String(format: "（偏差 %.2f）", delta) }
+                let shown = (row["shown"] as? String)
+                    ?? (row["display_text"] as? String)
+                    ?? (row["text"] as? String)
+                    ?? "未知标注"
+                let meas = (row["measured_cad"] as? NSNumber)?.doubleValue
+                    ?? (row["measured_value"] as? NSNumber)?.doubleValue
+                    ?? (row["measured"] as? NSNumber)?.doubleValue
+                let ratio = (row["ratio"] as? NSNumber)?.doubleValue
+                let layer = (row["layer"] as? String)
+                let x = (row["x"] as? NSNumber)?.doubleValue
+                let y = (row["y"] as? NSNumber)?.doubleValue
+                let sev = (row["severity"] as? String) ?? "warning"
+
+                var parts: [String] = ["标注显示：\(shown)"]
+                if let meas { parts.append(String(format: "实测几何：%.2f", meas)) }
+                if let ratio { parts.append(String(format: "比例 ×%.2f", ratio)) }
+                if let layer, !layer.isEmpty { parts.append("图层 \(layer)") }
+                if let x, let y { parts.append(String(format: "坐标 (%.0f, %.0f)", x, y)) }
+
                 findings.append(CADAuditFinding(
                     id: "dim_\(idx)",
-                    title: "疑似修改/失真标注",
-                    detail: detail,
-                    severity: "warning"
+                    title: "标注与几何不符 · \(shown)",
+                    detail: parts.joined(separator: " · "),
+                    severity: sev
                 ))
             }
         }
@@ -306,18 +319,35 @@ final class CADEngine: @unchecked Sendable {
                 id: "anchor_total",
                 title: "尺寸引线锚点偏离",
                 detail: "检测到 \(anchorCount) 处尺寸界线/锚点未精确落在线段端点上。",
-                severity: "info"
+                severity: "warning"
+            ))
+        }
+        if let chainCount = (root["dim_chain_anomalies_total"] as? Int), chainCount > 0 {
+            findings.append(CADAuditFinding(
+                id: "chain_total",
+                title: "尺寸链闭合偏差",
+                detail: "检测到 \(chainCount) 处连续尺寸链累计值与总长存在偏差。",
+                severity: "warning"
             ))
         }
         if let health = root["health"] as? [String: Any],
            let issues = health["findings"] as? [[String: Any]] {
+            let localizedTitles: [String: String] = [
+                "OVERRIDDEN_DIMENSIONS": "尺寸文字被手动覆盖",
+                "ZERO_LENGTH_ENTITIES": "零长度/退化图元",
+                "UNEXPLODED_PROXY_WITHOUT_GRAPHICS": "未分解的代理对象",
+                "MISSING_SHX_FONTS": "缺失 SHX 字体（已回退系统字体）",
+                "PROPRIETARY_OR_3D_FALLBACK": "含 3D 或专有扩展实体",
+                "MISSING_DESIGN_NOTES": "未识别到结构化技术要求块",
+            ]
             for (idx, row) in issues.prefix(20).enumerated() {
+                let code = (row["code"] as? String) ?? ""
                 let msg = (row["message"] as? String) ?? (row["title"] as? String) ?? ""
                 let sev = (row["severity"] as? String) ?? "info"
                 if !msg.isEmpty {
                     findings.append(CADAuditFinding(
                         id: "health_\(idx)",
-                        title: (row["code"] as? String) ?? "规范检查项",
+                        title: localizedTitles[code] ?? (code.isEmpty ? "规范检查项" : code),
                         detail: msg,
                         severity: sev
                     ))
