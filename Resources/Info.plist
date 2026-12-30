@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>0.3.1</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
@@ -35,10 +35,12 @@
         <dict>
             <key>CFBundleTypeName</key>
             <string>AutoCAD DWG Drawing</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>DocIconDWG</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
-            <string>Alternate</string>
+            <string>Default</string>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>dwg</string>
@@ -52,10 +54,12 @@
         <dict>
             <key>CFBundleTypeName</key>
             <string>AutoCAD DXF Drawing</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>DocIconDXF</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>
-            <string>Alternate</string>
+            <string>Default</string>
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>dxf</string>
@@ -74,6 +78,8 @@
             <string>com.autodesk.dwg</string>
             <key>UTTypeDescription</key>
             <string>AutoCAD DWG Drawing</string>
+            <key>UTTypeIconFile</key>
+            <string>DocIconDWG</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.data</string>
@@ -92,6 +98,8 @@
             <string>com.autodesk.dxf</string>
             <key>UTTypeDescription</key>
             <string>AutoCAD DXF Drawing</string>
+            <key>UTTypeIconFile</key>
+            <string>DocIconDXF</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.plain-text</string>

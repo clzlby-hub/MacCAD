@@ -30,9 +30,12 @@ cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "${ROOT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 
-if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
-  cp "${ROOT_DIR}/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
-elif [[ -f "${ROOT_DIR}/Resources/AppIcon.png" ]]; then
+for icns in "${ROOT_DIR}"/Resources/*.icns; do
+  if [[ -f "${icns}" ]]; then
+    cp "${icns}" "${APP_BUNDLE}/Contents/Resources/"
+  fi
+done
+if [[ ! -f "${APP_BUNDLE}/Contents/Resources/AppIcon.icns" && -f "${ROOT_DIR}/Resources/AppIcon.png" ]]; then
   ICONSET_DIR="$(mktemp -d)/MacCAD.iconset"
   mkdir -p "${ICONSET_DIR}"
   for sz in 16 32 128 256 512; do

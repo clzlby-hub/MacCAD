@@ -20,7 +20,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .general: return "paintbrush"
+        case .general: return "gearshape"
         case .engine: return "cpu"
         case .storage: return "internaldrive"
         case .shortcuts: return "command"

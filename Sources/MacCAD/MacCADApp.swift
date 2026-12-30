@@ -13,6 +13,10 @@ final class MacCADAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
     func drainPendingURLs() -> [URL] {
         let copy = pendingURLs
         pendingURLs.removeAll()
