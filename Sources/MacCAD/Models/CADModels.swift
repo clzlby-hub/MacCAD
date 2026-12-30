@@ -15,11 +15,11 @@ enum CADTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var systemImage: String {
+    var next: CADTheme {
         switch self {
-        case .dark: return "moon.fill"
-        case .color: return "paintpalette"
-        case .bw: return "doc.plaintext"
+        case .dark: return .color
+        case .color: return .bw
+        case .bw: return .dark
         }
     }
 }
@@ -54,13 +54,23 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .info: return "信息"
         }
     }
+}
 
-    var systemImage: String {
-        switch self {
-        case .layers: return "square.3.layers.3d"
-        case .text: return "magnifyingglass"
-        case .info: return "info.circle"
+struct SavedLocation: Identifiable, Codable, Hashable {
+    let path: String
+    let isDirectory: Bool
+    var lastOpenedAt: Date
+
+    var id: String { path }
+    var url: URL { URL(fileURLWithPath: path) }
+    var name: String { url.lastPathComponent }
+
+    var displayPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + String(path.dropFirst(home.count))
         }
+        return path
     }
 }
 

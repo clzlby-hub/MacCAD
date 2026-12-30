@@ -6,6 +6,7 @@ struct PDFCanvasView: NSViewRepresentable {
     let document: PDFDocument?
     let theme: CADTheme
     @Binding var currentPageIndex: Int
+    @Binding var zoomPercent: Int
     let zoomCommand: ZoomCommand?
 
     func makeCoordinator() -> Coordinator {
@@ -30,6 +31,12 @@ struct PDFCanvasView: NSViewRepresentable {
             name: .PDFViewPageChanged,
             object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.scaleChanged(_:)),
+            name: .PDFViewScaleChanged,
+            object: pdfView
+        )
         return pdfView
     }
 
@@ -44,7 +51,11 @@ struct PDFCanvasView: NSViewRepresentable {
                 pdfView.go(to: page)
             }
             DispatchQueue.main.async {
-                pdfView.scaleFactor = pdfView.scaleFactorForSizeToFit
+                let fit = pdfView.scaleFactorForSizeToFit
+                if fit > 0 {
+                    pdfView.scaleFactor = fit
+                    context.coordinator.publishScale(pdfView)
+                }
             }
         } else if let doc = document,
                   currentPageIndex >= 0,
@@ -53,6 +64,9 @@ struct PDFCanvasView: NSViewRepresentable {
                   pdfView.currentPage !== targetPage {
             pdfView.go(to: targetPage)
             pdfView.autoScales = true
+            DispatchQueue.main.async {
+                context.coordinator.publishScale(pdfView)
+            }
         }
 
         if let cmd = zoomCommand, cmd.id != context.coordinator.lastHandledZoomID {
@@ -71,15 +85,16 @@ struct PDFCanvasView: NSViewRepresentable {
                 pdfView.autoScales = false
                 pdfView.scaleFactor = 1.0
             }
+            context.coordinator.publishScale(pdfView)
         }
     }
 
     private func canvasBackground(for theme: CADTheme) -> NSColor {
         switch theme {
         case .dark:
-            return NSColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1.0)
+            return NSColor(red: 0.085, green: 0.090, blue: 0.102, alpha: 1.0)
         case .color, .bw:
-            return NSColor.windowBackgroundColor
+            return NSColor(red: 0.135, green: 0.142, blue: 0.158, alpha: 1.0)
         }
     }
 
@@ -95,6 +110,15 @@ struct PDFCanvasView: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
         }
 
+        func publishScale(_ pdfView: PDFView) {
+            let pct = max(1, Int(round(pdfView.scaleFactor * 100)))
+            if pct != parent.zoomPercent {
+                DispatchQueue.main.async {
+                    self.parent.zoomPercent = pct
+                }
+            }
+        }
+
         @objc func pageChanged(_ notification: Notification) {
             guard let pdfView = notification.object as? PDFView,
                   let doc = pdfView.document,
@@ -106,6 +130,11 @@ struct PDFCanvasView: NSViewRepresentable {
                     self.parent.currentPageIndex = idx
                 }
             }
+        }
+
+        @objc func scaleChanged(_ notification: Notification) {
+            guard let pdfView = notification.object as? PDFView else { return }
+            publishScale(pdfView)
         }
     }
 }

@@ -7,11 +7,24 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class WorkspaceViewModel {
-    // Workspace files
+    // App Mode: Welcome dialog vs Pro Dark Studio Workspace
+    var isShowingWelcome: Bool = true
+
+    // Saved locations for Welcome dialog (persisted)
+    var pinnedFolders: [SavedLocation] = []
+    var recentItems: [SavedLocation] = []
+
+    // Opened workspace folder & multi-tab documents
     var rootFolderURL: URL?
-    var files: [CADFileItem] = []
-    var selectedFileID: String?
+    var folderFiles: [CADFileItem] = []
+    var openTabs: [CADFileItem] = []
+    var activeTabID: String?
     var sidebarSearchText: String = ""
+
+    // Studio panels visibility
+    var isFilesDrawerVisible: Bool = false
+    var isInspectorVisible: Bool = true
+    var inspectorTab: InspectorTab = .layers
 
     // Render controls
     var theme: CADTheme = .dark
@@ -20,9 +33,7 @@ final class WorkspaceViewModel {
     var selectedLayout: String = "auto"
     var isolatedLayer: String? = nil
 
-    // Inspector state
-    var isInspectorPresented: Bool = true
-    var inspectorTab: InspectorTab = .layers
+    // Inspector search
     var layerSearchText: String = ""
     var drawingTextQuery: String = ""
     var queriedTexts: [CADTextItem] = []
@@ -34,6 +45,7 @@ final class WorkspaceViewModel {
     var currentPageIndex: Int = 0
     var pageCount: Int = 0
     var zoomCommand: ZoomCommand?
+    var zoomPercent: Int = 100
 
     // Metadata & Status
     var inspection: CADInspectionResult?
@@ -42,7 +54,7 @@ final class WorkspaceViewModel {
     var errorMessage: String?
     var engineVersion: String?
 
-    // Preferences (persisted via UserDefaults)
+    // Preferences
     var customBinaryPath: String {
         didSet { UserDefaults.standard.set(customBinaryPath, forKey: "MacCAD.customBinaryPath") }
     }
@@ -53,30 +65,34 @@ final class WorkspaceViewModel {
     private var loadTask: Task<Void, Never>?
     private var queryTask: Task<Void, Never>?
 
+    private let pinnedKey = "MacCAD.pinnedFolders.v1"
+    private let recentKey = "MacCAD.recentItems.v1"
+
     init() {
         self.customBinaryPath = UserDefaults.standard.string(forKey: "MacCAD.customBinaryPath") ?? ""
         self.shxFontsDir = UserDefaults.standard.string(forKey: "MacCAD.shxFontsDir") ?? ""
+        loadSavedLocations()
         Task {
             await refreshEngineInfo()
         }
     }
 
     var selectedFile: CADFileItem? {
-        guard let id = selectedFileID else { return nil }
-        return files.first(where: { $0.id == id })
+        guard let id = activeTabID else { return nil }
+        return openTabs.first(where: { $0.id == id }) ?? folderFiles.first(where: { $0.id == id })
     }
 
-    var filteredFiles: [CADFileItem] {
+    var filteredFolderFiles: [CADFileItem] {
         let q = sidebarSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return files }
-        return files.filter {
+        guard !q.isEmpty else { return folderFiles }
+        return folderFiles.filter {
             $0.name.localizedCaseInsensitiveContains(q) ||
             $0.relativeFolder.localizedCaseInsensitiveContains(q)
         }
     }
 
-    var groupedFiles: [(folder: String, items: [CADFileItem])] {
-        let dict = Dictionary(grouping: filteredFiles, by: { $0.relativeFolder })
+    var groupedFolderFiles: [(folder: String, items: [CADFileItem])] {
+        let dict = Dictionary(grouping: filteredFolderFiles, by: { $0.relativeFolder })
         return dict.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { key in
             let sortedItems = (dict[key] ?? []).sorted {
                 $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -108,6 +124,89 @@ final class WorkspaceViewModel {
     func refreshEngineInfo() async {
         engineVersion = await CADEngine.shared.engineVersion(customPath: customBinaryPath)
     }
+
+    // MARK: - Welcome & Saved Locations
+
+    func showWelcomeDialog() {
+        isShowingWelcome = true
+    }
+
+    func pinFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "固定常用图纸文件夹"
+        panel.prompt = "固定"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let folder = panel.url {
+            addPinnedFolder(folder)
+        }
+    }
+
+    func addPinnedFolder(_ folderURL: URL) {
+        let std = folderURL.standardizedFileURL.path
+        guard !pinnedFolders.contains(where: { $0.path == std }) else { return }
+        pinnedFolders.insert(SavedLocation(path: std, isDirectory: true, lastOpenedAt: Date()), at: 0)
+        persistSavedLocations()
+    }
+
+    func removePinnedFolder(_ item: SavedLocation) {
+        pinnedFolders.removeAll { $0.path == item.path }
+        persistSavedLocations()
+    }
+
+    func clearRecentItems() {
+        recentItems.removeAll()
+        persistSavedLocations()
+    }
+
+    func openSavedLocation(_ item: SavedLocation) {
+        let url = item.url
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            recentItems.removeAll { $0.path == item.path }
+            persistSavedLocations()
+            errorMessage = "找不到路径：\(item.displayPath)"
+            return
+        }
+        if item.isDirectory {
+            openFolder(url)
+        } else {
+            openURLs([url])
+        }
+    }
+
+    private func recordRecent(_ url: URL, isDirectory: Bool) {
+        let std = url.standardizedFileURL.path
+        recentItems.removeAll { $0.path == std }
+        recentItems.insert(SavedLocation(path: std, isDirectory: isDirectory, lastOpenedAt: Date()), at: 0)
+        if recentItems.count > 12 {
+            recentItems = Array(recentItems.prefix(12))
+        }
+        persistSavedLocations()
+    }
+
+    private func loadSavedLocations() {
+        let fm = FileManager.default
+        if let data = UserDefaults.standard.data(forKey: pinnedKey),
+           let decoded = try? JSONDecoder().decode([SavedLocation].self, from: data) {
+            pinnedFolders = decoded.filter { fm.fileExists(atPath: $0.path) }
+        }
+        if let data = UserDefaults.standard.data(forKey: recentKey),
+           let decoded = try? JSONDecoder().decode([SavedLocation].self, from: data) {
+            recentItems = decoded.filter { fm.fileExists(atPath: $0.path) }
+        }
+    }
+
+    private func persistSavedLocations() {
+        if let data = try? JSONEncoder().encode(pinnedFolders) {
+            UserDefaults.standard.set(data, forKey: pinnedKey)
+        }
+        if let data = try? JSONEncoder().encode(recentItems) {
+            UserDefaults.standard.set(data, forKey: recentKey)
+        }
+    }
+
+    // MARK: - Open Files & Folders
 
     func openFilesPanel() {
         let panel = NSOpenPanel()
@@ -146,16 +245,19 @@ final class WorkspaceViewModel {
         for url in urls {
             if isDirectory(url) {
                 collected.append(contentsOf: scanCADFiles(in: url))
+                recordRecent(url, isDirectory: true)
             } else if isSupportedCADFile(url) {
                 collected.append(CADFileItem(url: url))
+                recordRecent(url, isDirectory: false)
             }
         }
         guard !collected.isEmpty else { return }
 
-        var existingSet = Set(files.map(\.id))
-        for item in collected where !existingSet.contains(item.id) {
-            files.append(item)
-            existingSet.insert(item.id)
+        isShowingWelcome = false
+        for item in collected {
+            if !openTabs.contains(where: { $0.id == item.id }) {
+                openTabs.append(item)
+            }
         }
         if let first = collected.first {
             selectFile(first)
@@ -165,20 +267,33 @@ final class WorkspaceViewModel {
     func openFolder(_ folderURL: URL) {
         let found = scanCADFiles(in: folderURL)
         rootFolderURL = folderURL
-        files = found
+        folderFiles = found
+        recordRecent(folderURL, isDirectory: true)
+        isShowingWelcome = false
+        isFilesDrawerVisible = true
+
         if let first = found.first {
+            if !openTabs.contains(where: { $0.id == first.id }) {
+                openTabs.append(first)
+            }
             selectFile(first)
         } else {
-            selectedFileID = nil
+            activeTabID = nil
             pdfDocument = nil
             inspection = nil
             errorMessage = "所选文件夹中未找到 .dwg 或 .dxf 图纸文件。"
+            statusMessage = "文件夹为空"
         }
     }
 
     func selectFile(_ item: CADFileItem) {
-        let changed = selectedFileID != item.id
-        selectedFileID = item.id
+        if !openTabs.contains(where: { $0.id == item.id }) {
+            openTabs.append(item)
+        }
+        let changed = activeTabID != item.id
+        activeTabID = item.id
+        isShowingWelcome = false
+
         if changed {
             selectedLayout = "auto"
             isolatedLayer = nil
@@ -189,10 +304,40 @@ final class WorkspaceViewModel {
         reloadCurrentDrawing(includeInspect: true)
     }
 
+    func closeTab(_ item: CADFileItem) {
+        guard let idx = openTabs.firstIndex(where: { $0.id == item.id }) else { return }
+        let wasActive = (activeTabID == item.id)
+        openTabs.remove(at: idx)
+
+        if openTabs.isEmpty {
+            activeTabID = nil
+            pdfDocument = nil
+            currentPDFURL = nil
+            inspection = nil
+            pageCount = 0
+            statusMessage = "就绪"
+            if folderFiles.isEmpty {
+                isShowingWelcome = true
+            }
+            return
+        }
+
+        if wasActive {
+            let nextIdx = min(idx, openTabs.count - 1)
+            selectFile(openTabs[nextIdx])
+        }
+    }
+
+    // MARK: - View & Render Controls
+
     func setTheme(_ newTheme: CADTheme) {
         guard theme != newTheme else { return }
         theme = newTheme
         reloadCurrentDrawing(includeInspect: false)
+    }
+
+    func cycleTheme() {
+        setTheme(theme.next)
     }
 
     func setSplitFrames(_ enabled: Bool) {
@@ -221,6 +366,15 @@ final class WorkspaceViewModel {
             isolatedLayer = layerName
         }
         reloadCurrentDrawing(includeInspect: false)
+    }
+
+    func openInspectorTab(_ tab: InspectorTab) {
+        if isInspectorVisible && inspectorTab == tab {
+            isInspectorVisible = false
+        } else {
+            inspectorTab = tab
+            isInspectorVisible = true
+        }
     }
 
     func runTextSearch() {
@@ -307,11 +461,15 @@ final class WorkspaceViewModel {
 
                 isLoading = false
                 if let layer {
-                    statusMessage = "已隔离图层：\(layer)"
+                    statusMessage = "隔离图层：\(layer)"
                 } else if let ins = inspection {
-                    statusMessage = "\(ins.versionCode) · \(ins.visibleEntities) 图元 · \(pageCount) 页"
+                    if let bb = ins.bbox {
+                        statusMessage = "\(ins.versionCode) · \(ins.visibleEntities) 图元 · \(Int(bb.width)) × \(Int(bb.height))"
+                    } else {
+                        statusMessage = "\(ins.versionCode) · \(ins.visibleEntities) 图元"
+                    }
                 } else {
-                    statusMessage = "渲染完成"
+                    statusMessage = "就绪"
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -334,6 +492,8 @@ final class WorkspaceViewModel {
             errorMessage = "无法载入渲染后的矢量 PDF 文档。"
         }
     }
+
+    // MARK: - Export & Finder
 
     func exportCurrent(format: CADExportFormat) {
         guard let file = selectedFile else { return }

@@ -28,7 +28,6 @@ struct MacCADApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(vm: vm)
-                .frame(minWidth: 960, minHeight: 640)
                 .onAppear {
                     appDelegate.onOpenURLs = { urls in
                         Task { @MainActor in
@@ -44,9 +43,16 @@ struct MacCADApp: App {
                     vm.openURLs([url])
                 }
         }
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("显示起始页") {
+                    vm.showWelcomeDialog()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Divider()
+
                 Button("打开图纸…") {
                     vm.openFilesPanel()
                 }
@@ -70,6 +76,25 @@ struct MacCADApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(vm.selectedFile == nil)
+
+                Divider()
+
+                Button("关闭当前标签页") {
+                    if let current = vm.selectedFile {
+                        vm.closeTab(current)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: [.command])
+                .disabled(vm.selectedFile == nil)
+            }
+
+            CommandGroup(after: .textEditing) {
+                Button("搜索图纸文字") {
+                    vm.inspectorTab = .text
+                    vm.isInspectorVisible = true
+                }
+                .keyboardShortcut("f", modifiers: [.command])
+                .disabled(vm.isShowingWelcome)
             }
 
             CommandGroup(after: .toolbar) {
@@ -99,10 +124,17 @@ struct MacCADApp: App {
 
                 Divider()
 
+                Button("显示/隐藏文件列表") {
+                    vm.isFilesDrawerVisible.toggle()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(vm.isShowingWelcome)
+
                 Button("显示/隐藏检查器") {
-                    vm.isInspectorPresented.toggle()
+                    vm.isInspectorVisible.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(vm.isShowingWelcome)
             }
         }
 
