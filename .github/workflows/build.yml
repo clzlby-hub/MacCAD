@@ -1,0 +1,64 @@
+name: Build MacCAD (macOS)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS App & DMG (Apple Silicon)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift & macOS environment
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Download maiyulao-cad engine (optional bundle)
+        id: engine
+        continue-on-error: true
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/daugf2527/maiyulao-cad/main/install.sh | sh
+          BIN_PATH="$(command -v maiyulao-cad || echo "$HOME/.local/bin/maiyulao-cad")"
+          if [ -x "$BIN_PATH" ]; then
+            echo "bin_path=$BIN_PATH" >> "$GITHUB_OUTPUT"
+            "$BIN_PATH" --version
+          fi
+
+      - name: Build and package MacCAD.app & MacCAD.dmg
+        env:
+          BUNDLE_MAIYULAO_BIN: ${{ steps.engine.outputs.bin_path }}
+        run: |
+          chmod +x scripts/package_app.sh
+          ./scripts/package_app.sh
+
+      - name: Create ZIP archive of MacCAD.app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/MacCAD.app dist/MacCAD-macOS-arm64.zip
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacCAD-macOS-arm64
+          path: |
+            dist/MacCAD.dmg
+            dist/MacCAD-macOS-arm64.zip
+
+      - name: Publish GitHub Release (on tag or main)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MacCAD.dmg
+            dist/MacCAD-macOS-arm64.zip
+          generate_release_notes: true

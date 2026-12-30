@@ -1,0 +1,159 @@
+import Foundation
+
+enum CADTheme: String, CaseIterable, Identifiable {
+    case dark = "dark"
+    case color = "color"
+    case bw = "bw"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: return "暗黑"
+        case .color: return "彩色"
+        case .bw: return "黑白"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .dark: return "moon.fill"
+        case .color: return "paintpalette"
+        case .bw: return "doc.plaintext"
+        }
+    }
+}
+
+enum CADExportFormat: String, CaseIterable, Identifiable {
+    case pdf = "pdf"
+    case png = "png"
+    case svg = "svg"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pdf: return "矢量 PDF (.pdf)"
+        case .png: return "高清图片 (.png)"
+        case .svg: return "矢量图 (.svg)"
+        }
+    }
+}
+
+enum InspectorTab: String, CaseIterable, Identifiable {
+    case layers = "layers"
+    case text = "text"
+    case info = "info"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .layers: return "图层"
+        case .text: return "文本"
+        case .info: return "信息"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .layers: return "square.3.layers.3d"
+        case .text: return "magnifyingglass"
+        case .info: return "info.circle"
+        }
+    }
+}
+
+struct CADFileItem: Identifiable, Hashable {
+    let url: URL
+    let relativeFolder: String
+
+    var id: String { url.standardizedFileURL.path }
+    var name: String { url.lastPathComponent }
+    var ext: String { url.pathExtension.uppercased() }
+
+    init(url: URL, baseFolder: URL? = nil) {
+        self.url = url.standardizedFileURL
+        if let base = baseFolder?.standardizedFileURL {
+            let dir = url.standardizedFileURL.deletingLastPathComponent().path
+            let basePath = base.path
+            if dir.hasPrefix(basePath) {
+                let rel = String(dir.dropFirst(basePath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                self.relativeFolder = rel.isEmpty ? base.lastPathComponent : rel
+            } else {
+                self.relativeFolder = url.deletingLastPathComponent().lastPathComponent
+            }
+        } else {
+            self.relativeFolder = url.deletingLastPathComponent().lastPathComponent
+        }
+    }
+}
+
+struct CADLayerInfo: Identifiable, Hashable {
+    let name: String
+    let entityCount: Int
+    var id: String { name }
+}
+
+struct CADLayoutInfo: Identifiable, Hashable {
+    let name: String
+    let entities: Int
+    let annotations: Int
+    var id: String { name }
+}
+
+struct CADEntityTypeCount: Identifiable, Hashable {
+    let typeName: String
+    let count: Int
+    var id: String { typeName }
+}
+
+struct CADTextItem: Identifiable, Hashable {
+    let id: String
+    let text: String
+    let layer: String
+    let x: Double
+    let y: Double
+}
+
+struct CADBoundingBox: Hashable {
+    let xmin: Double
+    let ymin: Double
+    let xmax: Double
+    let ymax: Double
+    let width: Double
+    let height: Double
+}
+
+struct CADInspectionResult {
+    let versionCode: String
+    let fileSizeBytes: Int64
+    let activeLayout: String
+    let visibleEntities: Int
+    let unknownEntities: Int
+    let bbox: CADBoundingBox?
+    let layouts: [CADLayoutInfo]
+    let layers: [CADLayerInfo]
+    let entityTypes: [CADEntityTypeCount]
+    let texts: [CADTextItem]
+    let degradedReasons: [String]
+}
+
+struct CADRenderOutput {
+    let pdfURL: URL
+    let pageCount: Int
+    let frameModeUsed: Bool
+    let degradedReasons: [String]
+}
+
+enum ZoomAction: Equatable {
+    case zoomIn
+    case zoomOut
+    case fitToWindow
+    case actualSize
+}
+
+struct ZoomCommand: Equatable {
+    let id = UUID()
+    let action: ZoomAction
+}
