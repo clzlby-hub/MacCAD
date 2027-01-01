@@ -79,6 +79,7 @@ final class WorkspaceViewModel {
     var isExportWorking: Bool = false
     var detectedMultiFrameCount: Int = 1
     var isDetectingFrames: Bool = false
+    var exportPreviewFrameIndex: Int = 0
 
     // Saved locations for Welcome dialog (persisted)
     var pinnedFolders: [SavedLocation] = []
@@ -988,7 +989,7 @@ final class WorkspaceViewModel {
 
     func refreshExportPreview() {
         exportPreviewTask?.cancel()
-        guard selectedFile != nil, exportConfig.tab != .original else { return }
+        guard selectedFile != nil else { return }
 
         let config = exportConfig
         let (pageIdx, cropRect) = activeExportSourcePageAndCrop()
@@ -996,11 +997,14 @@ final class WorkspaceViewModel {
         let unit = reviewDoc.unit
         let cal = reviewDoc.calibrationFactor
         let forceSplit = (config.tab == .multiPDF)
+        let previewColorMode: ExportColorMode = (config.tab == .original)
+            ? (theme == .dark ? .darkOriginal : (theme == .bw ? .whiteBW : .whiteColor))
+            : config.colorMode
 
         isRenderingExportPreview = true
         exportPreviewTask = Task {
             do {
-                let render = try await resolveCachedExportRender(colorMode: config.colorMode, forceSplitFrames: forceSplit)
+                let render = try await resolveCachedExportRender(colorMode: previewColorMode, forceSplitFrames: forceSplit)
                 guard !Task.isCancelled else { return }
                 if forceSplit {
                     detectedMultiFrameCount = max(1, render.pageCount)
@@ -1008,17 +1012,36 @@ final class WorkspaceViewModel {
                     if valid.isEmpty {
                         exportConfig.selectedFrameIndices = Set(0..<detectedMultiFrameCount)
                     }
+                    if exportPreviewFrameIndex >= detectedMultiFrameCount {
+                        exportPreviewFrameIndex = 0
+                    }
                 }
-                let thumbPage = forceSplit ? (exportConfig.selectedFrameIndices.min() ?? 0) : pageIdx
-                let thumbCrop = forceSplit ? nil : cropRect
+                let thumbPage: Int
+                let thumbCrop: CGRect?
+                var previewCfg = config
+                if config.tab == .original {
+                    thumbPage = currentPageIndex
+                    thumbCrop = nil
+                    previewCfg.tab = .image
+                    previewCfg.colorMode = previewColorMode
+                    previewCfg.thickenLines = false
+                    previewCfg.includeMarkups = false
+                } else if forceSplit {
+                    thumbPage = min(max(0, exportPreviewFrameIndex), max(0, render.pageCount - 1))
+                    thumbCrop = nil
+                } else {
+                    thumbPage = pageIdx
+                    thumbCrop = cropRect
+                }
                 let img = CADExportService.renderPreviewThumbnail(
                     sourceRender: render,
                     pageIndex: thumbPage,
                     cropRect: thumbCrop,
-                    config: config,
+                    config: previewCfg,
                     reviewItems: items,
                     unit: unit,
-                    calibrationFactor: cal
+                    calibrationFactor: cal,
+                    maxDimension: 920
                 )
                 guard !Task.isCancelled else { return }
                 exportPreviewImage = img
