@@ -37,6 +37,11 @@ final class WorkspaceViewModel {
     // App Mode: Welcome dialog vs Pro Studio Workspace
     var isShowingWelcome: Bool = true
 
+    // Startup behavior preference: Welcome launcher vs Direct Studio Workspace
+    var launchDirectlyToWorkspace: Bool {
+        didSet { UserDefaults.standard.set(launchDirectlyToWorkspace, forKey: "MacCAD.launchDirectlyToWorkspace") }
+    }
+
     // Unified App Appearance (applies across Welcome, Studio, AND Settings)
     var appAppearance: AppAppearance {
         didSet { UserDefaults.standard.set(appAppearance.rawValue, forKey: "MacCAD.appAppearance") }
@@ -179,6 +184,9 @@ final class WorkspaceViewModel {
 
     init() {
         let ud = UserDefaults.standard
+        let directWorkspace = ud.object(forKey: "MacCAD.launchDirectlyToWorkspace") as? Bool ?? false
+        self.launchDirectlyToWorkspace = directWorkspace
+        self.isShowingWelcome = !directWorkspace
         self.appAppearance = AppAppearance(rawValue: ud.string(forKey: "MacCAD.appAppearance") ?? "") ?? .dark
         let savedDefaultTool = CanvasTool(rawValue: ud.string(forKey: "MacCAD.defaultCanvasTool") ?? "") ?? .pan
         let safeDefault: CanvasTool = (savedDefaultTool == .select) ? .select : .pan
@@ -282,6 +290,10 @@ final class WorkspaceViewModel {
 
     func showWelcomeDialog() {
         isShowingWelcome = true
+    }
+
+    func enterStudioWorkspace() {
+        isShowingWelcome = false
     }
 
     func pinFolderPanel() {
@@ -503,9 +515,6 @@ final class WorkspaceViewModel {
             isAuditing = false
             hud.cursorHintText = nil
             statusMessage = "就绪"
-            if folderFiles.isEmpty {
-                isShowingWelcome = true
-            }
             return
         }
 

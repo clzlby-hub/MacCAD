@@ -99,8 +99,8 @@ struct WindowConfigurator: NSViewRepresentable {
             let visibleScreen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
             if isWelcome {
-                let targetSize = NSSize(width: 740, height: 480)
-                window.minSize = NSSize(width: 680, height: 440)
+                let targetSize = NSSize(width: 740, height: 520)
+                window.minSize = NSSize(width: 680, height: 480)
                 let origin = NSPoint(
                     x: visibleScreen.midX - targetSize.width / 2,
                     y: visibleScreen.midY - targetSize.height / 2 + 24

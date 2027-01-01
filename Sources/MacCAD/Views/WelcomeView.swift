@@ -24,7 +24,7 @@ struct WelcomeView: View {
     @State private var isDropTargeted = false
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.3"
     }
 
     private var displayedLocations: [SavedLocation] {
@@ -104,10 +104,10 @@ struct WelcomeView: View {
             }
             .padding(.horizontal, 22)
             .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.bottom, 18)
 
             // Action Buttons (Pro macOS launcher cards with shortcut badges)
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 launcherActionButton(
                     icon: "folder.fill",
                     title: "打开图纸文件夹…",
@@ -126,6 +126,16 @@ struct WelcomeView: View {
                     prominent: false
                 ) {
                     vm.openFilesPanel()
+                }
+
+                launcherActionButton(
+                    icon: "macwindow",
+                    title: vm.openTabs.isEmpty ? "进入主工作区" : "返回主工作区",
+                    subtitle: vm.openTabs.isEmpty ? "直接打开主程序界面，随时拖入图纸" : "回到已打开的 \(vm.openTabs.count) 份图纸",
+                    shortcut: "⌘N",
+                    prominent: false
+                ) {
+                    vm.enterStudioWorkspace()
                 }
 
                 launcherActionButton(

@@ -34,7 +34,7 @@ struct SettingsView: View {
     @State private var cacheSizeBytes: Int64 = 0
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.3"
     }
 
     var body: some View {
@@ -157,6 +157,16 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 170)
+                }
+                cardDivider
+
+                settingsRow(
+                    title: "启动时直接进入主工作区",
+                    subtitle: "打开 MacCAD 时跳过起始页，直接显示主程序界面"
+                ) {
+                    Toggle("", isOn: $vm.launchDirectlyToWorkspace)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
                 }
             }
 

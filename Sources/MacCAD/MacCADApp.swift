@@ -3,6 +3,7 @@ import SwiftUI
 
 final class MacCADAppDelegate: NSObject, NSApplicationDelegate {
     var onOpenURLs: (([URL]) -> Void)?
+    var onReopenMainWindow: (() -> Void)?
     private var pendingURLs: [URL] = []
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -17,6 +18,13 @@ final class MacCADAppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            onReopenMainWindow?()
+        }
+        return true
+    }
+
     func drainPendingURLs() -> [URL] {
         let copy = pendingURLs
         pendingURLs.removeAll()
@@ -27,15 +35,32 @@ final class MacCADAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct MacCADApp: App {
     @NSApplicationDelegateAdaptor(MacCADAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var vm = WorkspaceViewModel()
 
+    @MainActor
+    private func ensureMainWindowVisible() {
+        let hasMainWindow = NSApp.windows.contains { win in
+            win.isVisible && !(win.identifier?.rawValue.contains("Settings") ?? false) && win.canBecomeMain
+        }
+        if !hasMainWindow {
+            openWindow(id: "main")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView(vm: vm)
                 .onAppear {
                     appDelegate.onOpenURLs = { urls in
                         Task { @MainActor in
                             vm.openURLs(urls)
+                        }
+                    }
+                    appDelegate.onReopenMainWindow = {
+                        Task { @MainActor in
+                            ensureMainWindowVisible()
                         }
                     }
                     let pending = appDelegate.drainPendingURLs()
@@ -50,8 +75,15 @@ struct MacCADApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("进入主工作区") {
+                    vm.enterStudioWorkspace()
+                    ensureMainWindowVisible()
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+
                 Button("显示起始页") {
                     vm.showWelcomeDialog()
+                    ensureMainWindowVisible()
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
 
