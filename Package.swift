@@ -13,7 +13,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "MacCAD",
-            path: "Sources/MacCAD"
+            path: "Sources/MacCAD",
+            linkerSettings: [
+                .linkedLibrary("z")
+            ]
         )
     ]
 )

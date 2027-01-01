@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import PDFKit
+import zlib
 
 enum CADExportService {
     private static let previewDir: URL = {
@@ -33,6 +34,17 @@ enum CADExportService {
         )
     }
 
+    /// Loads source PDFDocument, optionally scaling vector stroke widths (`<num> w`) directly inside PDF streams
+    /// so exported PDFs remain 100% single-pass pure vector with zero rasterization and zero duplicated text.
+    private static func loadVectorDocument(from url: URL, thickenLines: Bool) -> PDFDocument? {
+        guard let original = PDFDocument(url: url) else { return nil }
+        guard thickenLines else { return original }
+        if let thickened = thickenPDFVectorLines(sourceURL: url, expectedPageCount: original.pageCount, factor: 1.8) {
+            return thickened
+        }
+        return original
+    }
+
     // MARK: - Export Single-Page PDF
 
     @MainActor
@@ -46,7 +58,7 @@ enum CADExportService {
         calibrationFactor: Double,
         destinationURL: URL
     ) throws {
-        guard let doc = PDFDocument(url: sourceRender.pdfURL) else {
+        guard let doc = loadVectorDocument(from: sourceRender.pdfURL, thickenLines: config.thickenLines) else {
             throw CADEngineError.outputMissing("无法读取源矢量 PDF")
         }
         let safeIdx = min(max(0, pageIndex), max(0, doc.pageCount - 1))
@@ -56,6 +68,23 @@ enum CADExportService {
 
         let pageBox = page.bounds(for: .mediaBox)
         let srcRect = clampedSourceRect(cropRect, inside: pageBox)
+        let pageItems = config.includeMarkups ? reviewItems.filter { $0.pageIndex == safeIdx && $0.isVisible } : []
+
+        // Fast-path: single-page full auto-size without markups preserves exact native single-pass vector PDF directly
+        if doc.pageCount == 1 && config.paperSize == .auto && cropRect == nil && pageItems.isEmpty {
+            if config.thickenLines {
+                guard doc.write(to: destinationURL) else {
+                    throw CADEngineError.outputMissing("写入矢量 PDF 失败")
+                }
+            } else {
+                if FileManager.default.fileExists(atPath: destinationURL.path) {
+                    try FileManager.default.removeItem(at: destinationURL)
+                }
+                try FileManager.default.copyItem(at: sourceRender.pdfURL, to: destinationURL)
+            }
+            return
+        }
+
         let aspect = srcRect.width / max(1.0, srcRect.height)
         let targetSize = config.paperSize.pageSize(orientation: config.orientation, contentAspect: aspect)
         var mediaBox = CGRect(origin: .zero, size: targetSize)
@@ -65,7 +94,6 @@ enum CADExportService {
         }
 
         let mapping = sourceRender.pageMappings.first(where: { $0.pageIndex == safeIdx })
-        let pageItems = config.includeMarkups ? reviewItems.filter { $0.pageIndex == safeIdx && $0.isVisible } : []
 
         var box = mediaBox
         let boxData = Data(bytes: &box, count: MemoryLayout<CGRect>.size) as CFData
@@ -76,7 +104,6 @@ enum CADExportService {
             destSize: targetSize,
             margin: config.paperSize == .auto ? 0.0 : 18.0,
             colorMode: config.colorMode,
-            thickenLines: config.thickenLines,
             mapping: mapping,
             items: pageItems,
             unit: unit,
@@ -99,12 +126,29 @@ enum CADExportService {
         calibrationFactor: Double,
         destinationURL: URL
     ) throws {
-        guard let doc = PDFDocument(url: sourceRender.pdfURL), doc.pageCount > 0 else {
+        guard let doc = loadVectorDocument(from: sourceRender.pdfURL, thickenLines: config.thickenLines),
+              doc.pageCount > 0
+        else {
             throw CADEngineError.outputMissing("无法读取多图框 PDF")
         }
 
         let validIndices = frameIndices.filter { $0 >= 0 && $0 < doc.pageCount }
         let pagesToExport = validIndices.isEmpty ? Array(0..<doc.pageCount) : validIndices
+
+        let hasAnyVisibleMarkups = config.includeMarkups && reviewItems.contains(where: { $0.isVisible && pagesToExport.contains($0.pageIndex) })
+        if config.paperSize == .auto && pagesToExport.count == doc.pageCount && !hasAnyVisibleMarkups {
+            if config.thickenLines {
+                guard doc.write(to: destinationURL) else {
+                    throw CADEngineError.outputMissing("写入多页矢量 PDF 失败")
+                }
+            } else {
+                if FileManager.default.fileExists(atPath: destinationURL.path) {
+                    try FileManager.default.removeItem(at: destinationURL)
+                }
+                try FileManager.default.copyItem(at: sourceRender.pdfURL, to: destinationURL)
+            }
+            return
+        }
 
         guard let firstPage = doc.page(at: pagesToExport[0]) else {
             throw CADEngineError.outputMissing("没有可导出的图框页面")
@@ -139,7 +183,6 @@ enum CADExportService {
                 destSize: targetSize,
                 margin: config.paperSize == .auto ? 0.0 : 18.0,
                 colorMode: config.colorMode,
-                thickenLines: config.thickenLines,
                 mapping: mapping,
                 items: pageItems,
                 unit: unit,
@@ -164,7 +207,7 @@ enum CADExportService {
         calibrationFactor: Double,
         destinationURL: URL
     ) throws {
-        guard let doc = PDFDocument(url: sourceRender.pdfURL) else {
+        guard let doc = loadVectorDocument(from: sourceRender.pdfURL, thickenLines: config.thickenLines) else {
             throw CADEngineError.outputMissing("无法读取源矢量 PDF")
         }
         let safeIdx = min(max(0, pageIndex), max(0, doc.pageCount - 1))
@@ -201,7 +244,6 @@ enum CADExportService {
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldAntialias(true)
 
-        // Render in logical PDF scale scaled cleanly into pixels so markup pill fonts stay proportional
         let baseLogicalEdge: CGFloat = 1190.55
         let pixelScale = CGFloat(max(pixelW, pixelH)) / baseLogicalEdge
         let logicalSize = CGSize(width: CGFloat(pixelW) / pixelScale, height: CGFloat(pixelH) / pixelScale)
@@ -213,7 +255,6 @@ enum CADExportService {
             destSize: logicalSize,
             margin: 0.0,
             colorMode: config.colorMode,
-            thickenLines: config.thickenLines,
             mapping: mapping,
             items: pageItems,
             unit: unit,
@@ -241,9 +282,9 @@ enum CADExportService {
         reviewItems: [ReviewItem],
         unit: MeasurementUnit,
         calibrationFactor: Double,
-        maxDimension: CGFloat = 520
+        maxDimension: CGFloat = 920
     ) -> NSImage? {
-        guard let doc = PDFDocument(url: sourceRender.pdfURL) else { return nil }
+        guard let doc = loadVectorDocument(from: sourceRender.pdfURL, thickenLines: config.thickenLines) else { return nil }
         let safeIdx = min(max(0, pageIndex), max(0, doc.pageCount - 1))
         guard let page = doc.page(at: safeIdx) else { return nil }
 
@@ -295,7 +336,6 @@ enum CADExportService {
             destSize: logicalSize,
             margin: margin,
             colorMode: config.colorMode,
-            thickenLines: config.thickenLines,
             mapping: mapping,
             items: pageItems,
             unit: unit,
@@ -314,7 +354,7 @@ enum CADExportService {
         return previewDir.appendingPathComponent("\(safe)_预览.\(ext)")
     }
 
-    // MARK: - Core Vector Page Composer
+    // MARK: - Core Single-Pass Pure Vector Page Composer
 
     private static func clampedSourceRect(_ cropRect: CGRect?, inside pageBox: CGRect) -> CGRect {
         guard let cropRect else { return pageBox }
@@ -329,7 +369,6 @@ enum CADExportService {
         destSize: CGSize,
         margin: CGFloat,
         colorMode: ExportColorMode,
-        thickenLines: Bool,
         mapping: CADPageMapping?,
         items: [ReviewItem],
         unit: MeasurementUnit,
@@ -351,32 +390,16 @@ enum CADExportService {
         let offsetY = (destSize.height - drawH) * 0.5
         let contentFrame = CGRect(x: offsetX, y: offsetY, width: drawW, height: drawH)
 
-        // 3. Draw CAD vector page clipped to contentFrame
+        // 3. Single-pass pure vector CAD page draw (zero rasterization, infinite zoom, single clean text layer)
         ctx.saveGState()
         ctx.clip(to: contentFrame)
+        ctx.saveGState()
+        ctx.translateBy(x: offsetX - srcRect.minX * scale, y: offsetY - srcRect.minY * scale)
+        ctx.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: ctx)
+        ctx.restoreGState()
 
-        func drawVectorPass(dx: CGFloat, dy: CGFloat) {
-            ctx.saveGState()
-            ctx.translateBy(x: offsetX - srcRect.minX * scale + dx, y: offsetY - srcRect.minY * scale + dy)
-            ctx.scaleBy(x: scale, y: scale)
-            page.draw(with: .mediaBox, to: ctx)
-            ctx.restoreGState()
-        }
-
-        drawVectorPass(dx: 0, dy: 0)
-
-        // Subtle fine-line thickening ("细线防模糊") using non-destructive blend mode
-        if thickenLines {
-            let d: CGFloat = 0.34
-            ctx.saveGState()
-            ctx.setBlendMode(colorMode.isDarkBackground ? .lighten : .multiply)
-            ctx.setAlpha(0.70)
-            drawVectorPass(dx: d, dy: 0)
-            drawVectorPass(dx: 0, dy: d)
-            ctx.restoreGState()
-        }
-
-        // 4. Overlay review measurements & markups
+        // 4. Overlay vector review measurements & markups
         if let mapping, !items.isEmpty {
             ReviewDrawingRenderer.draw(
                 items: items,
@@ -397,5 +420,161 @@ enum CADExportService {
 
         ctx.restoreGState()
         ctx.restoreGState()
+    }
+
+    // MARK: - Pure-Vector PDF Stroke Width Scaling (`<num> w`)
+
+    private static func thickenPDFVectorLines(sourceURL: URL, expectedPageCount: Int, factor: Double) -> PDFDocument? {
+        guard let raw = try? Data(contentsOf: sourceURL),
+              let latin = String(data: raw, encoding: .isoLatin1),
+              let objRegex = try? NSRegularExpression(pattern: "(\\d+\\s+\\d+\\s+obj\\b[\\s\\S]*?\\bendobj)"),
+              let wRegex = try? NSRegularExpression(pattern: "(?<=\\s)([0-9]+(?:\\.[0-9]+)?)(\\s+w)(?=\\s|$)"),
+              let lenRegex = try? NSRegularExpression(pattern: "/Length\\s+(\\d+)(?!\\s+\\d+\\s+R)")
+        else { return nil }
+
+        let matches = objRegex.matches(in: latin, range: NSRange(latin.startIndex..., in: latin))
+        guard !matches.isEmpty else { return nil }
+
+        guard let headerBytes = "%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".data(using: .isoLatin1),
+              let streamTag = "stream\n".data(using: .isoLatin1),
+              let newlineByte = "\n".data(using: .isoLatin1)
+        else { return nil }
+
+        var out = Data(headerBytes)
+        var offsets: [Int: Int] = [:]
+        var maxObjNum = 0
+
+        for m in matches {
+            let objStr = (latin as NSString).substring(with: m.range)
+            let objNum = Int(objStr.split(separator: " ").first ?? "") ?? 0
+            if objNum > maxObjNum { maxObjNum = objNum }
+            offsets[objNum] = out.count
+
+            if let sStart = objStr.range(of: "stream\n") ?? objStr.range(of: "stream\r\n"),
+               let sEnd = objStr.range(of: "\nendstream") ?? objStr.range(of: "\r\nendstream"),
+               sStart.upperBound <= sEnd.lowerBound {
+                let header = String(objStr[..<sStart.lowerBound])
+                let footer = String(objStr[sEnd.lowerBound...])
+                let bodyStr = String(objStr[sStart.upperBound..<sEnd.lowerBound])
+                let isFlate = header.contains("/FlateDecode")
+                let isFontOrImage = header.contains("/Subtype /Image") || header.contains("/Length1")
+                let hasDirectLength = lenRegex.firstMatch(in: header, range: NSRange(location: 0, length: (header as NSString).length)) != nil
+
+                if !isFontOrImage && hasDirectLength,
+                   let rawBody = bodyStr.data(using: .isoLatin1),
+                   let decodedData = isFlate ? decompressZlib(rawBody) : rawBody,
+                   let decodedStr = String(data: decodedData, encoding: .isoLatin1) {
+                    let ns = NSMutableString(string: decodedStr)
+                    let hits = wRegex.matches(in: decodedStr, range: NSRange(location: 0, length: ns.length))
+                    if !hits.isEmpty {
+                        for hit in hits.reversed() {
+                            let valStr = ns.substring(with: hit.range(at: 1))
+                            if let v = Double(valStr), v > 0 {
+                                let scaled = max(0.6, v * factor)
+                                ns.replaceCharacters(in: hit.range, with: String(format: "%.3f w", scaled))
+                            }
+                        }
+                        if let modData = (ns as String).data(using: .isoLatin1),
+                           let reEncoded = isFlate ? compressZlib(modData) : modData,
+                           let newHeaderData = lenRegex.stringByReplacingMatches(
+                               in: header,
+                               range: NSRange(location: 0, length: (header as NSString).length),
+                               withTemplate: "/Length \(reEncoded.count)"
+                           ).data(using: .isoLatin1),
+                           let footerData = footer.data(using: .isoLatin1) {
+                            out.append(newHeaderData)
+                            out.append(streamTag)
+                            out.append(reEncoded)
+                            out.append(footerData)
+                            out.append(newlineByte)
+                            continue
+                        }
+                    }
+                }
+            }
+
+            if let objData = objStr.data(using: .isoLatin1) {
+                out.append(objData)
+                out.append(newlineByte)
+            }
+        }
+
+        guard let trailerRange = latin.range(of: "trailer"),
+              let startxrefRange = latin.range(of: "startxref", range: trailerRange.lowerBound..<latin.endIndex)
+        else { return nil }
+
+        let trailerDict = String(latin[trailerRange.lowerBound..<startxrefRange.lowerBound])
+        let xrefOffset = out.count
+        var xref = "xref\n0 \(maxObjNum + 1)\n0000000000 65535 f \n"
+        for n in 1...maxObjNum {
+            if let off = offsets[n] {
+                xref += String(format: "%010d 00000 n \n", off)
+            } else {
+                xref += "0000000000 65535 f \n"
+            }
+        }
+        xref += trailerDict
+        xref += "startxref\n\(xrefOffset)\n%%EOF\n"
+        guard let xrefData = xref.data(using: .isoLatin1) else { return nil }
+        out.append(xrefData)
+
+        guard let doc = PDFDocument(data: out), doc.pageCount == expectedPageCount else { return nil }
+        return doc
+    }
+
+    private static func decompressZlib(_ data: Data) -> Data? {
+        var stream = z_stream()
+        guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
+        defer { inflateEnd(&stream) }
+
+        var out = Data()
+        let chunkSize = 65536
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+
+        let status: Int32 = data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
+            stream.next_in = UnsafeMutablePointer(mutating: base)
+            stream.avail_in = uInt(data.count)
+            while true {
+                let ret: Int32 = buffer.withUnsafeMutableBytes { outBuf in
+                    stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
+                    stream.avail_out = uInt(chunkSize)
+                    return inflate(&stream, Z_NO_FLUSH)
+                }
+                let produced = chunkSize - Int(stream.avail_out)
+                if produced > 0 { out.append(buffer, count: produced) }
+                if ret == Z_STREAM_END { return Z_OK }
+                if ret != Z_OK { return ret }
+            }
+        }
+        return status == Z_OK ? out : nil
+    }
+
+    private static func compressZlib(_ data: Data) -> Data? {
+        var stream = z_stream()
+        guard deflateInit_(&stream, Z_DEFAULT_COMPRESSION, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+
+        var out = Data()
+        let chunkSize = 65536
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+
+        let status: Int32 = data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
+            stream.next_in = UnsafeMutablePointer(mutating: base)
+            stream.avail_in = uInt(data.count)
+            while true {
+                let ret: Int32 = buffer.withUnsafeMutableBytes { outBuf in
+                    stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
+                    stream.avail_out = uInt(chunkSize)
+                    return deflate(&stream, Z_FINISH)
+                }
+                let produced = chunkSize - Int(stream.avail_out)
+                if produced > 0 { out.append(buffer, count: produced) }
+                if ret == Z_STREAM_END { return Z_OK }
+                if ret != Z_OK { return ret }
+            }
+        }
+        return status == Z_OK ? out : nil
     }
 }

@@ -188,7 +188,7 @@ struct ExportConfiguration: Equatable {
     var paperSize: ExportPaperSize = .a3
     var orientation: ExportOrientation = .landscape
     var colorMode: ExportColorMode = .whiteColor
-    var thickenLines: Bool = true
+    var thickenLines: Bool = false
     var includeMarkups: Bool = true
     var clarity: ExportImageClarity = .uhd4x
     var imageFormat: ExportImageFormat = .png
