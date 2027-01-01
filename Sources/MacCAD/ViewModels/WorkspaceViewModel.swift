@@ -67,6 +67,18 @@ final class WorkspaceViewModel {
 
     // High-frequency HUD state isolated so 120Hz mouse moves & pinch zoom never re-render the workspace
     let hud = CanvasHUDState()
+    let viewportBridge = CanvasViewportBridge()
+
+    // Export & Share sheet state (aligned with DraftCAD iOS/iPadOS)
+    var isExportSheetPresented: Bool = false
+    var exportConfig: ExportConfiguration = ExportConfiguration()
+    var capturedCurrentViewCrop: ExportCropSelection? = nil
+    var customExportCrop: ExportCropSelection? = nil
+    var exportPreviewImage: NSImage? = nil
+    var isRenderingExportPreview: Bool = false
+    var isExportWorking: Bool = false
+    var detectedMultiFrameCount: Int = 1
+    var isDetectingFrames: Bool = false
 
     // Saved locations for Welcome dialog (persisted)
     var pinnedFolders: [SavedLocation] = []
@@ -158,6 +170,8 @@ final class WorkspaceViewModel {
     private var queryTask: Task<Void, Never>?
     private var snapTask: Task<Void, Never>?
     private var auditTask: Task<Void, Never>?
+    private var exportPreviewTask: Task<Void, Never>?
+    private var exportRenderCache: [String: CADRenderOutput] = [:]
 
     private let pinnedKey = "MacCAD.pinnedFolders.v1"
     private let recentKey = "MacCAD.recentItems.v1"
@@ -443,6 +457,10 @@ final class WorkspaceViewModel {
             pageMappings = []
             snapIndex = CADSnapIndex(points: [])
             hud.cursorHintText = nil
+            customExportCrop = nil
+            capturedCurrentViewCrop = nil
+            exportPreviewImage = nil
+            exportRenderCache.removeAll()
 
             // Load persisted review document for this drawing
             reviewDoc = ReviewStore.shared.load(for: item.url)
@@ -862,6 +880,10 @@ final class WorkspaceViewModel {
             currentPDFURL = output.pdfURL
             pageCount = doc.pageCount
             pageMappings = output.pageMappings
+            if output.frameModeUsed {
+                detectedMultiFrameCount = max(1, doc.pageCount)
+                exportConfig.selectedFrameIndices = Set(0..<detectedMultiFrameCount)
+            }
             if currentPageIndex >= doc.pageCount {
                 currentPageIndex = 0
             }
@@ -870,7 +892,347 @@ final class WorkspaceViewModel {
         }
     }
 
-    // MARK: - Export & Finder
+    // MARK: - Export & Share Sheet (DraftCAD Parity)
+
+    func openExportSheet(initialTab: ExportTab? = nil) {
+        guard selectedFile != nil else { return }
+        if let initialTab {
+            exportConfig.tab = initialTab
+        }
+        capturedCurrentViewCrop = viewportBridge.captureVisiblePDFRect?()
+        if splitFrames && pageCount > 0 {
+            detectedMultiFrameCount = pageCount
+            let valid = exportConfig.selectedFrameIndices.filter { $0 >= 0 && $0 < pageCount }
+            if valid.isEmpty {
+                exportConfig.selectedFrameIndices = Set(0..<pageCount)
+            }
+        }
+        isExportSheetPresented = true
+        refreshExportPreview()
+        if exportConfig.tab == .multiPDF && !splitFrames {
+            redetectMultiFrames()
+        }
+    }
+
+    func startExportCropSelection() {
+        isExportSheetPresented = false
+        canvasTool = .exportCrop
+        statusMessage = "拖动框选导出范围，松开后自动返回导出面板（Esc 取消）"
+    }
+
+    func finishExportCropSelection(_ selection: ExportCropSelection) {
+        customExportCrop = selection
+        exportConfig.scope = .cropRegion
+        canvasTool = .pan
+        isExportSheetPresented = true
+        refreshExportPreview()
+    }
+
+    func cancelExportCropSelection() {
+        canvasTool = .pan
+        isExportSheetPresented = true
+    }
+
+    func activeExportSourcePageAndCrop() -> (pageIndex: Int, cropRect: CGRect?) {
+        switch exportConfig.scope {
+        case .fullDrawing:
+            return (currentPageIndex, nil)
+        case .currentView:
+            if let cap = capturedCurrentViewCrop {
+                return (cap.pageIndex, cap.pdfRect)
+            }
+            return (currentPageIndex, nil)
+        case .cropRegion:
+            if let custom = customExportCrop {
+                return (custom.pageIndex, custom.pdfRect)
+            }
+            return (currentPageIndex, nil)
+        }
+    }
+
+    var currentExportSourceRectForMetrics: CGRect {
+        let (pIdx, crop) = activeExportSourcePageAndCrop()
+        if let crop, crop.width >= 4, crop.height >= 4 {
+            return crop
+        }
+        if let doc = pdfDocument,
+           let page = doc.page(at: min(max(0, pIdx), max(0, doc.pageCount - 1))) {
+            return page.bounds(for: .mediaBox)
+        }
+        return CGRect(x: 0, y: 0, width: 1190.55, height: 841.89)
+    }
+
+    private func resolveCachedExportRender(colorMode: ExportColorMode, forceSplitFrames: Bool) async throws -> CADRenderOutput {
+        guard let file = selectedFile else {
+            throw CADEngineError.outputMissing("未打开图纸")
+        }
+        let useSplit = forceSplitFrames ? true : splitFrames
+        let key = "\(file.id)|\(colorMode.rawValue)|\(useSplit)|\(selectedLayout)|\(isolatedLayer ?? "")|\(showGrid)"
+        if let cached = exportRenderCache[key],
+           FileManager.default.fileExists(atPath: cached.pdfURL.path) {
+            return cached
+        }
+        let rendered = try await CADExportService.resolveSourceRender(
+            fileURL: file.url,
+            colorMode: colorMode,
+            splitFrames: useSplit,
+            layout: selectedLayout,
+            isolatedLayer: isolatedLayer,
+            showGrid: showGrid,
+            customBinaryPath: customBinaryPath,
+            shxDir: shxFontsDir
+        )
+        exportRenderCache[key] = rendered
+        return rendered
+    }
+
+    func refreshExportPreview() {
+        exportPreviewTask?.cancel()
+        guard selectedFile != nil, exportConfig.tab != .original else { return }
+
+        let config = exportConfig
+        let (pageIdx, cropRect) = activeExportSourcePageAndCrop()
+        let items = reviewDoc.items
+        let unit = reviewDoc.unit
+        let cal = reviewDoc.calibrationFactor
+        let forceSplit = (config.tab == .multiPDF)
+
+        isRenderingExportPreview = true
+        exportPreviewTask = Task {
+            do {
+                let render = try await resolveCachedExportRender(colorMode: config.colorMode, forceSplitFrames: forceSplit)
+                guard !Task.isCancelled else { return }
+                if forceSplit {
+                    detectedMultiFrameCount = max(1, render.pageCount)
+                    let valid = exportConfig.selectedFrameIndices.filter { $0 >= 0 && $0 < detectedMultiFrameCount }
+                    if valid.isEmpty {
+                        exportConfig.selectedFrameIndices = Set(0..<detectedMultiFrameCount)
+                    }
+                }
+                let thumbPage = forceSplit ? (exportConfig.selectedFrameIndices.min() ?? 0) : pageIdx
+                let thumbCrop = forceSplit ? nil : cropRect
+                let img = CADExportService.renderPreviewThumbnail(
+                    sourceRender: render,
+                    pageIndex: thumbPage,
+                    cropRect: thumbCrop,
+                    config: config,
+                    reviewItems: items,
+                    unit: unit,
+                    calibrationFactor: cal
+                )
+                guard !Task.isCancelled else { return }
+                exportPreviewImage = img
+            } catch {
+                guard !Task.isCancelled else { return }
+            }
+            isRenderingExportPreview = false
+        }
+    }
+
+    func redetectMultiFrames() {
+        guard selectedFile != nil else { return }
+        isDetectingFrames = true
+        let colorMode = exportConfig.colorMode
+        Task {
+            do {
+                let render = try await resolveCachedExportRender(colorMode: colorMode, forceSplitFrames: true)
+                detectedMultiFrameCount = max(1, render.pageCount)
+                exportConfig.selectedFrameIndices = Set(0..<detectedMultiFrameCount)
+                refreshExportPreview()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isDetectingFrames = false
+        }
+    }
+
+    func previewConfiguredExport() {
+        guard let file = selectedFile else { return }
+        let config = exportConfig
+        guard config.tab != .original else {
+            openCurrentPDFInPreview()
+            return
+        }
+
+        if (config.tab == .singlePDF || config.tab == .image) && config.scope == .cropRegion && customExportCrop == nil {
+            startExportCropSelection()
+            return
+        }
+
+        isExportWorking = true
+        let baseName = file.url.deletingPathExtension().lastPathComponent
+        let ext = (config.tab == .image) ? config.imageFormat.rawValue : "pdf"
+        let tempURL = CADExportService.makeTemporaryPreviewURL(baseName: baseName, ext: ext)
+        let (pageIdx, cropRect) = activeExportSourcePageAndCrop()
+        let items = reviewDoc.items
+        let unit = reviewDoc.unit
+        let cal = reviewDoc.calibrationFactor
+        let frames = Array(config.selectedFrameIndices).sorted()
+
+        Task {
+            do {
+                let render = try await resolveCachedExportRender(
+                    colorMode: config.colorMode,
+                    forceSplitFrames: config.tab == .multiPDF
+                )
+                switch config.tab {
+                case .singlePDF:
+                    try CADExportService.exportSinglePagePDF(
+                        sourceRender: render,
+                        pageIndex: pageIdx,
+                        cropRect: cropRect,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: tempURL
+                    )
+                case .multiPDF:
+                    try CADExportService.exportMultiPagePDF(
+                        sourceRender: render,
+                        frameIndices: frames,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: tempURL
+                    )
+                case .image:
+                    try CADExportService.exportImage(
+                        sourceRender: render,
+                        pageIndex: pageIdx,
+                        cropRect: cropRect,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: tempURL
+                    )
+                case .original:
+                    break
+                }
+                NSWorkspace.shared.open(tempURL)
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = "预览生成失败"
+            }
+            isExportWorking = false
+        }
+    }
+
+    func executeConfiguredExport() {
+        guard let file = selectedFile else { return }
+        let config = exportConfig
+
+        // If user selected 框选范围 without having drawn a crop box yet, jump right to canvas cropping
+        if (config.tab == .singlePDF || config.tab == .image) && config.scope == .cropRegion && customExportCrop == nil {
+            startExportCropSelection()
+            return
+        }
+
+        let baseName = file.url.deletingPathExtension().lastPathComponent
+        let ext: String
+        let panelTitle: String
+        switch config.tab {
+        case .singlePDF:
+            ext = "pdf"
+            panelTitle = "导出单页 PDF"
+        case .multiPDF:
+            ext = "pdf"
+            panelTitle = "导出多页 PDF"
+        case .image:
+            ext = config.imageFormat.rawValue
+            panelTitle = "导出图片"
+        case .original:
+            ext = file.url.pathExtension.isEmpty ? "dwg" : file.url.pathExtension
+            panelTitle = "保存原图纸副本"
+        }
+
+        let panel = NSSavePanel()
+        panel.title = panelTitle
+        panel.nameFieldStringValue = "\(baseName).\(ext)"
+        panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
+
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+
+        if config.tab == .original {
+            do {
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.copyItem(at: file.url, to: dest)
+                isExportSheetPresented = false
+                statusMessage = "已保存原图纸：\(dest.lastPathComponent)"
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = "保存失败"
+            }
+            return
+        }
+
+        isExportWorking = true
+        statusMessage = "正在导出 \(dest.lastPathComponent)…"
+        let (pageIdx, cropRect) = activeExportSourcePageAndCrop()
+        let items = reviewDoc.items
+        let unit = reviewDoc.unit
+        let cal = reviewDoc.calibrationFactor
+        let frames = Array(config.selectedFrameIndices).sorted()
+
+        Task {
+            do {
+                let render = try await resolveCachedExportRender(
+                    colorMode: config.colorMode,
+                    forceSplitFrames: config.tab == .multiPDF
+                )
+                switch config.tab {
+                case .singlePDF:
+                    try CADExportService.exportSinglePagePDF(
+                        sourceRender: render,
+                        pageIndex: pageIdx,
+                        cropRect: cropRect,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: dest
+                    )
+                case .multiPDF:
+                    try CADExportService.exportMultiPagePDF(
+                        sourceRender: render,
+                        frameIndices: frames,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: dest
+                    )
+                case .image:
+                    try CADExportService.exportImage(
+                        sourceRender: render,
+                        pageIndex: pageIdx,
+                        cropRect: cropRect,
+                        config: config,
+                        reviewItems: items,
+                        unit: unit,
+                        calibrationFactor: cal,
+                        destinationURL: dest
+                    )
+                case .original:
+                    break
+                }
+                isExportSheetPresented = false
+                statusMessage = "已导出：\(dest.lastPathComponent)"
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = "导出失败"
+            }
+            isExportWorking = false
+        }
+    }
+
+    // MARK: - Legacy Quick Export (SVG / Finder / Preview)
 
     func exportCurrent(format: CADExportFormat, includeMarkups: Bool = true) {
         guard let file = selectedFile else { return }

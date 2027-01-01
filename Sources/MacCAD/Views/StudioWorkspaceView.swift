@@ -59,6 +59,10 @@ struct StudioWorkspaceView: View {
             EditNoteSheet(vm: vm, edit: edit)
                 .preferredColorScheme(vm.appAppearance.colorScheme)
         }
+        .sheet(isPresented: $vm.isExportSheetPresented) {
+            ExportSheetView(vm: vm)
+                .preferredColorScheme(vm.appAppearance.colorScheme)
+        }
     }
 
     // MARK: - Center Canvas
@@ -74,6 +78,7 @@ struct StudioWorkspaceView: View {
                     tool: $vm.canvasTool,
                     currentPageIndex: $vm.currentPageIndex,
                     hud: vm.hud,
+                    viewportBridge: vm.viewportBridge,
                     zoomCommand: vm.zoomCommand,
                     pageMappings: vm.pageMappings,
                     snapIndex: vm.snapIndex,
@@ -92,7 +97,9 @@ struct StudioWorkspaceView: View {
                     onRequestTextMarkup: { pageIdx, pt in vm.requestTextMarkup(pageIndex: pageIdx, point: pt) },
                     onRequestCalibration: { pageIdx, p0, p1, rawDist in
                         vm.requestScaleCalibration(pageIndex: pageIdx, p0: p0, p1: p1, rawDistance: rawDist)
-                    }
+                    },
+                    onCommitExportCrop: { sel in vm.finishExportCropSelection(sel) },
+                    onCancelExportCrop: { vm.cancelExportCropSelection() }
                 )
             } else if let err = vm.errorMessage {
                 VStack(spacing: 12) {
@@ -146,6 +153,35 @@ struct StudioWorkspaceView: View {
                 .padding(24)
                 .background(StudioPalette.panelBackground, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(StudioPalette.divider, lineWidth: 1))
+            }
+
+            if vm.canvasTool == .exportCrop && vm.pdfDocument != nil {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "crop")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(StudioPalette.accent)
+                        Text("拖动框选导出范围，松开自动返回导出面板")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(StudioPalette.textPrimary)
+                        Button("取消") {
+                            vm.cancelExportCropSelection()
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(StudioPalette.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(StudioPalette.elevatedSurface, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(StudioPalette.panelBackground.opacity(0.95), in: Capsule())
+                    .overlay(Capsule().stroke(StudioPalette.accent.opacity(0.6), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.32), radius: 10)
+                    .padding(.top, 14)
+                    Spacer()
+                }
             }
 
             if vm.isLoading {
@@ -806,38 +842,8 @@ private struct OptionsStripView: View {
     }
 
     private var exportMenuButton: some View {
-        Menu {
-            if vm.hasVisibleMarkups {
-                Button("导出 PDF") {
-                    vm.exportCurrent(format: .pdf, includeMarkups: true)
-                }
-                Button("导出 PNG") {
-                    vm.exportCurrent(format: .png, includeMarkups: true)
-                }
-                Divider()
-                Button("导出原图 PDF") {
-                    vm.exportCurrent(format: .pdf, includeMarkups: false)
-                }
-                Button("导出原图 PNG") {
-                    vm.exportCurrent(format: .png, includeMarkups: false)
-                }
-                Button("导出 SVG") {
-                    vm.exportCurrent(format: .svg, includeMarkups: false)
-                }
-            } else {
-                ForEach(CADExportFormat.allCases) { fmt in
-                    Button("导出 \(fmt.title)") {
-                        vm.exportCurrent(format: fmt, includeMarkups: false)
-                    }
-                }
-            }
-            Divider()
-            Button("用“预览”打开") {
-                vm.openCurrentPDFInPreview()
-            }
-            Button("在访达中显示") {
-                vm.revealSelectedInFinder()
-            }
+        Button {
+            vm.openExportSheet()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "square.and.arrow.up")
@@ -846,13 +852,14 @@ private struct OptionsStripView: View {
                     .font(.system(size: 11.5, weight: .medium))
             }
             .foregroundStyle(vm.selectedFile == nil ? StudioPalette.textTertiary : StudioPalette.textPrimary)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .frame(height: 22)
             .background(StudioPalette.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        .buttonStyle(.plain)
         .disabled(vm.selectedFile == nil)
+        .help("导出与分享 (⌘E)")
     }
 
     private func studioCheckbox(title: String, isOn: Binding<Bool>) -> some View {
@@ -1005,8 +1012,8 @@ private struct LeftToolRailView: View {
 
             Spacer(minLength: 4)
 
-            RailIconButton(icon: "square.and.arrow.up", active: false, help: "导出 PDF (⌘E)") {
-                vm.exportCurrent(format: .pdf, includeMarkups: true)
+            RailIconButton(icon: "square.and.arrow.up", active: false, help: "导出与分享 (⌘E)") {
+                vm.openExportSheet()
             }
             .disabled(vm.selectedFile == nil)
 

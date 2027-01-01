@@ -65,6 +65,67 @@ final class CADOverlayView: NSView {
                 in: ctx
             )
         }
+
+        // 5. Live Export Crop Box with dimmed exterior mask
+        if pdfView.interactionTool == .exportCrop {
+            drawExportCropOverlay(pdfView: pdfView, in: ctx)
+        }
+    }
+
+    private func drawExportCropOverlay(pdfView: CADPDFView, in ctx: CGContext) {
+        guard pdfView.isDraggingExportCrop else { return }
+        let p0 = pdfView.exportCropStartViewPt
+        let p1 = pdfView.exportCropCurrentViewPt
+        let rect = CGRect(
+            x: min(p0.x, p1.x),
+            y: min(p0.y, p1.y),
+            width: abs(p1.x - p0.x),
+            height: abs(p1.y - p0.y)
+        )
+        guard rect.width > 2 || rect.height > 2 else { return }
+
+        // Dim outside the crop box using even-odd fill
+        let maskPath = CGMutablePath()
+        maskPath.addRect(bounds)
+        maskPath.addRect(rect)
+        ctx.saveGState()
+        ctx.addPath(maskPath)
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
+        ctx.fillPath(using: .evenOdd)
+
+        let accent = NSColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1.0)
+        ctx.setStrokeColor(accent.cgColor)
+        ctx.setLineWidth(2.0)
+        ctx.stroke(rect)
+
+        // Crisp white L-corner handles
+        let handleLen: CGFloat = min(14.0, min(rect.width, rect.height) * 0.35)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(2.5)
+        let corners: [(CGPoint, CGFloat, CGFloat)] = [
+            (CGPoint(x: rect.minX, y: rect.minY), 1, 1),
+            (CGPoint(x: rect.maxX, y: rect.minY), -1, 1),
+            (CGPoint(x: rect.minX, y: rect.maxY), 1, -1),
+            (CGPoint(x: rect.maxX, y: rect.maxY), -1, -1),
+        ]
+        for (c, sx, sy) in corners {
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: c.x + sx * handleLen, y: c.y))
+            ctx.addLine(to: c)
+            ctx.addLine(to: CGPoint(x: c.x, y: c.y + sy * handleLen))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        if rect.width >= 24 && rect.height >= 24 {
+            ReviewDrawingRenderer.drawPillLabel(
+                "松开确认导出范围",
+                at: CGPoint(x: rect.midX, y: rect.maxY + 16),
+                accent: accent,
+                in: ctx,
+                isFlipped: false
+            )
+        }
     }
 
     private func drawZoomBox(from p0: NSPoint, to p1: NSPoint, in ctx: CGContext) {
@@ -384,6 +445,8 @@ final class CADPDFView: PDFView {
     var onCommitReviewItem: ((ReviewItem) -> Void)?
     var onRequestTextMarkup: ((Int, CADPoint) -> Void)?
     var onRequestCalibration: ((Int, CADPoint, CADPoint, Double) -> Void)?
+    var onCommitExportCrop: ((ExportCropSelection) -> Void)?
+    var onCancelExportCrop: (() -> Void)?
     var onHoverStatus: ((String?) -> Void)?
 
     // Live interactive state read by CADOverlayView
@@ -395,6 +458,9 @@ final class CADPDFView: PDFView {
     private(set) var isDraggingZoomBox: Bool = false
     private(set) var zoomDragStartViewPt: NSPoint = .zero
     private(set) var zoomDragCurrentViewPt: NSPoint = .zero
+    private(set) var isDraggingExportCrop: Bool = false
+    private(set) var exportCropStartViewPt: NSPoint = .zero
+    private(set) var exportCropCurrentViewPt: NSPoint = .zero
 
     private var isSpacePressed = false
     private var isPanning = false
@@ -416,7 +482,24 @@ final class CADPDFView: PDFView {
     }
 
     private var isInteractiveTool: Bool {
-        interactionTool.isMeasureTool || interactionTool.isMarkupTool || interactionTool == .zoomBox
+        interactionTool.isMeasureTool || interactionTool.isMarkupTool || interactionTool == .zoomBox || interactionTool == .exportCrop
+    }
+
+    func captureVisiblePDFRect() -> ExportCropSelection? {
+        guard let doc = document, let page = currentPage else { return nil }
+        let idx = doc.index(for: page)
+        guard idx != NSNotFound else { return nil }
+        let p0 = convert(CGPoint(x: bounds.minX, y: bounds.minY), to: page)
+        let p1 = convert(CGPoint(x: bounds.maxX, y: bounds.maxY), to: page)
+        let rawRect = CGRect(
+            x: min(p0.x, p1.x),
+            y: min(p0.y, p1.y),
+            width: abs(p1.x - p0.x),
+            height: abs(p1.y - p0.y)
+        )
+        let clamped = rawRect.intersection(page.bounds(for: .mediaBox))
+        guard !clamped.isNull, clamped.width >= 4, clamped.height >= 4 else { return nil }
+        return ExportCropSelection(pageIndex: idx, pdfRect: clamped)
     }
 
     private func cursorCategory(for tool: CanvasTool) -> CursorCategory {
@@ -581,6 +664,11 @@ final class CADPDFView: PDFView {
                     }
                     // Esc cancels in-progress draft or exits back to Pan
                     if event.keyCode == 53 {
+                        if self.interactionTool == .exportCrop {
+                            self.cancelDraft()
+                            self.onCancelExportCrop?()
+                            return nil
+                        }
                         if !self.draftPoints.isEmpty || self.isDraggingZoomBox {
                             self.cancelDraft()
                             return nil
@@ -818,6 +906,8 @@ final class CADPDFView: PDFView {
         switch interactionTool {
         case .zoomBox:
             parts.append("按住左键框选区域放大 · 单击放大 · ⌥单击缩小")
+        case .exportCrop:
+            parts.append("按住左键拖出要导出的区域 · 松开返回导出面板 · Esc 取消")
         case .measureDistance:
             parts.append(draftPoints.isEmpty ? "点击确定起点" : "点击确定终点（Esc 取消）")
         case .calibrateScale:
@@ -847,10 +937,11 @@ final class CADPDFView: PDFView {
     }
 
     func cancelDraft() {
-        let hadDraft = !draftPoints.isEmpty || isDrawingMarkup || isDraggingZoomBox || activeSnap != nil
+        let hadDraft = !draftPoints.isEmpty || isDrawingMarkup || isDraggingZoomBox || isDraggingExportCrop || activeSnap != nil
         draftPoints.removeAll()
         isDrawingMarkup = false
         isDraggingZoomBox = false
+        isDraggingExportCrop = false
         activeSnap = nil
         if hadDraft {
             overlayView.needsDisplay = true
@@ -982,6 +1073,16 @@ final class CADPDFView: PDFView {
             return
         }
 
+        // Export Crop Marquee tool
+        if interactionTool == .exportCrop {
+            let viewPt = convert(event.locationInWindow, from: nil)
+            isDraggingExportCrop = true
+            exportCropStartViewPt = viewPt
+            exportCropCurrentViewPt = viewPt
+            overlayView.needsDisplay = true
+            return
+        }
+
         let allowSnap = interactionTool.isMeasureTool
         guard let resolved = resolveCADPoint(from: event, allowSnap: allowSnap) else { return }
         hoverPageIndex = resolved.pageIndex
@@ -1104,6 +1205,11 @@ final class CADPDFView: PDFView {
             overlayView.needsDisplay = true
             return
         }
+        if isDraggingExportCrop {
+            exportCropCurrentViewPt = convert(event.locationInWindow, from: nil)
+            overlayView.needsDisplay = true
+            return
+        }
         guard isDrawingMarkup else {
             super.mouseDragged(with: event)
             return
@@ -1156,6 +1262,35 @@ final class CADPDFView: PDFView {
                 zoom(by: factor, aroundViewPoint: endPt)
             }
             overlayView.needsDisplay = true
+            return
+        }
+        if isDraggingExportCrop {
+            isDraggingExportCrop = false
+            let endPt = convert(event.locationInWindow, from: nil)
+            let viewRect = CGRect(
+                x: min(exportCropStartViewPt.x, endPt.x),
+                y: min(exportCropStartViewPt.y, endPt.y),
+                width: abs(endPt.x - exportCropStartViewPt.x),
+                height: abs(endPt.y - exportCropStartViewPt.y)
+            )
+            overlayView.needsDisplay = true
+            if viewRect.width >= 12 && viewRect.height >= 12,
+               let doc = document,
+               let page = currentPage {
+                let pageIdx = doc.index(for: page)
+                let p0 = convert(CGPoint(x: viewRect.minX, y: viewRect.minY), to: page)
+                let p1 = convert(CGPoint(x: viewRect.maxX, y: viewRect.maxY), to: page)
+                let rawPDF = CGRect(
+                    x: min(p0.x, p1.x),
+                    y: min(p0.y, p1.y),
+                    width: abs(p1.x - p0.x),
+                    height: abs(p1.y - p0.y)
+                )
+                let clamped = rawPDF.intersection(page.bounds(for: .mediaBox))
+                if pageIdx != NSNotFound && !clamped.isNull && clamped.width >= 4 && clamped.height >= 4 {
+                    onCommitExportCrop?(ExportCropSelection(pageIndex: pageIdx, pdfRect: clamped))
+                }
+            }
             return
         }
         guard isDrawingMarkup else {
@@ -1294,6 +1429,7 @@ struct PDFCanvasView: NSViewRepresentable {
     @Binding var tool: CanvasTool
     @Binding var currentPageIndex: Int
     let hud: CanvasHUDState
+    let viewportBridge: CanvasViewportBridge
     let zoomCommand: ZoomCommand?
 
     // Measure & Review data
@@ -1315,6 +1451,8 @@ struct PDFCanvasView: NSViewRepresentable {
     let onCommitReviewItem: (ReviewItem) -> Void
     let onRequestTextMarkup: (Int, CADPoint) -> Void
     let onRequestCalibration: (Int, CADPoint, CADPoint, Double) -> Void
+    let onCommitExportCrop: (ExportCropSelection) -> Void
+    let onCancelExportCrop: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1353,6 +1491,19 @@ struct PDFCanvasView: NSViewRepresentable {
                 context.coordinator.parent.onRequestCalibration(pageIdx, p0, p1, rawDist)
             }
         }
+        pdfView.onCommitExportCrop = { sel in
+            DispatchQueue.main.async {
+                context.coordinator.parent.onCommitExportCrop(sel)
+            }
+        }
+        pdfView.onCancelExportCrop = {
+            DispatchQueue.main.async {
+                context.coordinator.parent.onCancelExportCrop()
+            }
+        }
+        viewportBridge.captureVisiblePDFRect = { [weak pdfView] in
+            pdfView?.captureVisiblePDFRect()
+        }
         pdfView.onHoverStatus = { hint in
             Task { @MainActor in
                 context.coordinator.parent.hud.cursorHintText = hint
@@ -1387,6 +1538,9 @@ struct PDFCanvasView: NSViewRepresentable {
 
     func updateNSView(_ pdfView: CADPDFView, context: Context) {
         context.coordinator.parent = self
+        viewportBridge.captureVisiblePDFRect = { [weak pdfView] in
+            pdfView?.captureVisiblePDFRect()
+        }
 
         if pdfView.interactionTool != tool {
             pdfView.interactionTool = tool

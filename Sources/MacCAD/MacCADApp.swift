@@ -69,14 +69,14 @@ struct MacCADApp: App {
 
                 Divider()
 
-                Button("导出 PDF…") {
-                    vm.exportCurrent(format: .pdf, includeMarkups: true)
+                Button("导出与分享…") {
+                    vm.openExportSheet()
                 }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(vm.selectedFile == nil)
 
-                Button("导出 PNG…") {
-                    vm.exportCurrent(format: .png, includeMarkups: true)
+                Button("导出图片…") {
+                    vm.openExportSheet(initialTab: .image)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(vm.selectedFile == nil)
